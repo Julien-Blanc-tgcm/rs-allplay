@@ -46,9 +46,9 @@ fn mcu_endpoint_clients_target_their_objects() {
 #[test]
 fn for_service_sets_the_discovered_unique_name() {
     let bus = BusAttachment::new();
-    let player = MediaPlayerClient::for_service(&bus, ":P3El7d6Y.6").with_session_id(7);
+    let player = MediaPlayerClient::for_service(&bus, ":example.device").with_session_id(7);
 
-    assert_eq!(player.destination(), ":P3El7d6Y.6");
+    assert_eq!(player.destination(), ":example.device");
     assert_eq!(player.path(), MEDIA_PLAYER_PATH);
     assert_eq!(player.session_id(), Some(7));
 }

@@ -75,7 +75,7 @@ use allplay::{constants::MEDIA_PLAYER_PORT, MediaPlayerClient, VolumeClient};
 let bus = BusAttachment::new();
 bus.connect_tcp("127.0.0.1:9955").await?;
 
-let unique_name = ":P3El7d6Y.6";
+let unique_name = ":example.device";
 let session_id = bus.join_session(unique_name, MEDIA_PLAYER_PORT).await?;
 
 let player = MediaPlayerClient::for_service(&bus, unique_name).with_session_id(session_id);

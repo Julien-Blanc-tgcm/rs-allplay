@@ -49,6 +49,12 @@ les XML d'introspection réels et sur les sources ou traces disponibles.
 - Même quand un commit est demandé, ne jamais viser `main` : proposer une
   branche et laisser la relecture humaine décider de la fusion.
 - Signaler les choix protocolaires incertains plutôt que de les masquer.
+- Ne pas inclure de données réelles d'un device ou d'un réseau personnel
+  (SSID, adresses IP ou MAC, nom de device, identifiant de session, etc.) dans
+  les tests ou les messages de commit. Les remplacer par des valeurs d'exemple
+  non identifiantes : plages de documentation IP (`192.0.2.0/24`,
+  `198.51.100.0/24`, `203.0.113.0/24`), adresses MAC localement administrées
+  (`02:00:00:00:00:01`), SSID générique comme `example-network`, etc.
 
 ## Réutilisation et dépendances
 

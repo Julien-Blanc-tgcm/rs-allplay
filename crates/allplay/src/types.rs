@@ -2,9 +2,9 @@
 //! Types AllJoyn utilisés par les interfaces AllPlay.
 //!
 //! Les signatures de ces types suivent les XML de référence du dossier
-//! `introspection/`. Les structures dont les champs ne sont pas nommés dans
-//! l'introspection sont représentées par des tuples, dans l'ordre de la
-//! signature AllJoyn.
+//! `introspection/`. Les structures dont les champs ne sont pas décrits par
+//! l'introspection sont nommés d'après les valeurs observées sur un device
+//! réel ; les points encore incertains sont signalés dans leur documentation.
 
 use std::collections::HashMap;
 
@@ -107,49 +107,59 @@ pub struct FirmwareUpdateStatus(
     pub bool,
 );
 
-/// Informations réseau, signature `(iayayayaysy)`.
+/// Informations réseau de l'interface active, signature `(iayayayaysy)`.
 ///
-/// La sémantique des champs n'est pas documentée publiquement ; ils sont
-/// conservés dans l'ordre de la signature d'introspection.
+/// Les valeurs relevées sur un device observé décrivent deux interfaces :
+/// l'interface Wi-Fi associée (`ipv4`, `mac`, `ssid`) et une seconde interface
+/// sans SSID (`secondary_ipv4`, `secondary_mac`), dont l'adresse IPv4 est
+/// lien-local (`169.254.0.0/16`).
 #[derive(Debug, Clone, PartialEq, AllJoynValue)]
-pub struct NetworkInfo(
-    /// Champ entier.
-    pub i32,
-    /// Premier tableau d'octets.
-    pub Vec<u8>,
-    /// Deuxième tableau d'octets.
-    pub Vec<u8>,
-    /// Troisième tableau d'octets.
-    pub Vec<u8>,
-    /// Quatrième tableau d'octets.
-    pub Vec<u8>,
-    /// Chaîne.
-    pub String,
-    /// Champ octet.
-    pub u8,
-);
+pub struct NetworkInfo {
+    /// Type ou état de l'interface active (1 sur le device observé).
+    pub mode: i32,
+    /// Adresse IPv4 de l'interface active (4 octets).
+    pub ipv4: Vec<u8>,
+    /// Adresse MAC de l'interface active (6 octets).
+    pub mac: Vec<u8>,
+    /// Adresse IPv4 de la seconde interface (4 octets).
+    pub secondary_ipv4: Vec<u8>,
+    /// Adresse MAC de la seconde interface (6 octets).
+    pub secondary_mac: Vec<u8>,
+    /// SSID de l'interface Wi-Fi associée, vide sinon.
+    pub ssid: String,
+    /// Force du signal de l'interface active, sur un octet.
+    ///
+    /// La valeur observée fluctue entre 216 et 222. L'échelle n'est pas
+    /// documentée : il peut s'agir d'un RSSI signé (217 = -39 dBm) ou d'une
+    /// qualité sur 0–255.
+    pub signal_strength: u8,
+}
 
-/// Entrée réseau détaillée, signature `(iyayaysyi)`.
+/// Une interface réseau, signature `(iyayaysyi)`.
 ///
-/// La sémantique des champs n'est pas documentée publiquement ; ils sont
-/// conservés dans l'ordre de la signature d'introspection.
+/// Deux entrées ont été observées : l'interface Wi-Fi associée (index 1) et
+/// une seconde interface inactive (index 2, adresse lien-local, sans SSID).
 #[derive(Debug, Clone, PartialEq, AllJoynValue)]
-pub struct NetworkInfoEntry(
-    /// Champ entier.
-    pub i32,
-    /// Premier champ octet.
-    pub u8,
-    /// Premier tableau d'octets.
-    pub Vec<u8>,
-    /// Deuxième tableau d'octets.
-    pub Vec<u8>,
-    /// Chaîne.
-    pub String,
-    /// Second champ octet.
-    pub u8,
-    /// Second champ entier.
-    pub i32,
-);
+pub struct NetworkInfoEntry {
+    /// Index de l'interface (1 et 2 sur le device observé).
+    pub index: i32,
+    /// Type ou état de l'interface : 1 pour l'interface Wi-Fi associée, 0 pour
+    /// la seconde interface sur le device observé.
+    pub mode: u8,
+    /// Adresse IPv4 (4 octets).
+    pub ipv4: Vec<u8>,
+    /// Adresse MAC (6 octets).
+    pub mac: Vec<u8>,
+    /// SSID de l'interface Wi-Fi associée, vide sinon.
+    pub ssid: String,
+    /// Force du signal, sur un octet (voir [`NetworkInfo::signal_strength`]).
+    pub signal_strength: u8,
+    /// Fréquence en MHz de l'interface associée.
+    ///
+    /// La valeur observée est 2432, soit le centre du canal 5 en 2,4 GHz ;
+    /// elle vaut 0 pour la seconde interface. L'unité reste à confirmer.
+    pub frequency_mhz: i32,
+}
 
 /// État Bluetooth, signature `(uu)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, AllJoynValue)]
@@ -198,5 +208,35 @@ mod tests {
         };
         let value = state.into_value().unwrap();
         assert_eq!(BatteryState::from_value(value).unwrap(), state);
+    }
+
+    #[test]
+    fn network_info_round_trip() {
+        let info = NetworkInfo {
+            mode: 1,
+            ipv4: vec![192, 0, 2, 10],
+            mac: vec![0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+            secondary_ipv4: vec![169, 254, 10, 20],
+            secondary_mac: vec![0x02, 0x00, 0x00, 0x00, 0x00, 0x02],
+            ssid: "example-network".to_owned(),
+            signal_strength: 200,
+        };
+        let value = info.clone().into_value().unwrap();
+        assert_eq!(NetworkInfo::from_value(value).unwrap(), info);
+    }
+
+    #[test]
+    fn network_info_entry_round_trip() {
+        let entry = NetworkInfoEntry {
+            index: 1,
+            mode: 1,
+            ipv4: vec![192, 0, 2, 10],
+            mac: vec![0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+            ssid: "example-network".to_owned(),
+            signal_strength: 200,
+            frequency_mhz: 2412,
+        };
+        let value = entry.clone().into_value().unwrap();
+        assert_eq!(NetworkInfoEntry::from_value(value).unwrap(), entry);
     }
 }

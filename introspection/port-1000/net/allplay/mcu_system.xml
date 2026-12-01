@@ -1,0 +1,111 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://standards.freedesktop.org/dbus/introspect-1.0.dtd">
+<node>
+  <interface name="net.allplay.mcu_system">
+    <signal name="BatteryStateChanged">
+      <arg name="state" type="(byii)" direction="out"/>
+    </signal>
+    <method name="ConnectWiFi">
+      <arg name="ssid" type="s" direction="in"/>
+      <arg name="password" type="s" direction="in"/>
+    </method>
+    <method name="DirectModeEnable">
+      <arg name="enable" type="b" direction="in"/>
+    </method>
+    <signal name="DisplayNameChanged">
+      <arg name="displayName" type="s" direction="out"/>
+    </signal>
+    <signal name="NetworkInfoChanged">
+      <arg name="networkInfo" type="(iayayayaysy)" direction="out"/>
+    </signal>
+    <signal name="NetworkInfoChanged2">
+      <arg name="networkInfo2" type="a(iyayaysyi)" direction="out"/>
+    </signal>
+    <signal name="PasswordChanged">
+    </signal>
+    <signal name="RebootStarted">
+    </signal>
+    <method name="RequestWps">
+      <arg name="wpsType" type="i" direction="in"/>
+      <arg name="pin" type="i" direction="in"/>
+    </method>
+    <method name="ResetToFactory">
+      <arg name="action" type="u" direction="in"/>
+    </method>
+    <method name="RunScript">
+      <arg name="script" type="s" direction="in"/>
+      <arg name="stdoutMaxLen" type="u" direction="in"/>
+      <arg name="stderrMaxLen" type="u" direction="in"/>
+      <arg name="id" type="u" direction="out"/>
+    </method>
+    <signal name="ScriptResult">
+      <arg name="id" type="u" direction="out"/>
+      <arg name="exitstatus" type="i" direction="out"/>
+      <arg name="termsig" type="i" direction="out"/>
+      <arg name="stdout" type="s" direction="out"/>
+      <arg name="stderr" type="s" direction="out"/>
+    </signal>
+    <method name="SetBatteryState">
+      <arg name="onBattery" type="b" direction="in"/>
+      <arg name="chargeLevel" type="y" direction="in"/>
+      <arg name="batteryLife" type="i" direction="in"/>
+      <arg name="timeToFullCharge" type="i" direction="in"/>
+    </method>
+    <method name="SetMcuIdle">
+      <arg name="isIdle" type="b" direction="in"/>
+    </method>
+    <method name="Shutdown">
+      <arg name="restart" type="b" direction="in"/>
+    </method>
+    <method name="StartSetup">
+    </method>
+    <signal name="SystemModeChanged">
+      <arg name="mode" type="i" direction="out"/>
+    </signal>
+    <method name="WiFiEnable">
+      <arg name="enable" type="b" direction="in"/>
+    </method>
+    <signal name="WpsResult">
+      <arg name="result" type="i" direction="out"/>
+    </signal>
+    <property name="BatteryState" type="(byii)" access="read"/>
+    <property name="FirmwareVersion" type="s" access="read"/>
+    <property name="IsPasswordSet" type="b" access="read"/>
+    <property name="NetworkInfo" type="(iayayayaysy)" access="read"/>
+    <property name="NetworkInfo2" type="a(iyayaysyi)" access="read"/>
+    <property name="RSSI" type="ai" access="read"/>
+    <property name="ResamplingMode" type="i" access="readwrite"/>
+    <property name="SystemMode" type="i" access="read"/>
+    <property name="Version" type="q" access="read"/>
+  </interface>
+  <interface name="net.allplay.mcu_system.Bluetooth.Control">
+    <signal name="EnabledChanged">
+      <arg name="enabled" type="b" direction="out"/>
+    </signal>
+    <signal name="PairableChanged">
+      <arg name="pairable" type="b" direction="out"/>
+    </signal>
+    <signal name="StateChanged">
+      <arg name="state" type="(uu)" direction="out"/>
+    </signal>
+    <property name="Enabled" type="b" access="readwrite"/>
+    <property name="Pairable" type="b" access="readwrite"/>
+    <property name="State" type="(uu)" access="read"/>
+    <property name="Version" type="q" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.DBus.Introspectable">
+    <method name="Introspect">
+      <arg name="data" type="s" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.allseen.Introspectable">
+    <method name="GetDescriptionLanguages">
+      <arg name="languageTags" type="as" direction="out"/>
+    </method>
+    <method name="IntrospectWithDescription">
+      <arg name="languageTag" type="s" direction="in"/>
+      <arg name="data" type="s" direction="out"/>
+    </method>
+    <annotation name="org.alljoyn.Bus.Secure" value="off"/>
+  </interface>
+</node>

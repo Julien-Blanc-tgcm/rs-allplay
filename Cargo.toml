@@ -1,0 +1,12 @@
+[workspace]
+members = ["crates/allplay"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "BSL-1.0"
+description = "Implémentation du protocole AllPlay au-dessus d'AllJoyn"
+
+[workspace.dependencies]
+alljoyn = { path = "../rs-alljoyn" }

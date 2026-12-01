@@ -1,0 +1,9 @@
+[package]
+name = "allplay"
+description.workspace = true
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alljoyn.workspace = true

@@ -1,0 +1,44 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://standards.freedesktop.org/dbus/introspect-1.0.dtd">
+<node>
+  <interface name="org.alljoyn.Onboarding">
+    <method name="ConfigureWiFi">
+      <arg name="SSID" type="s" direction="in"/>
+      <arg name="passphrase" type="s" direction="in"/>
+      <arg name="authType" type="n" direction="in"/>
+      <arg name="status" type="n" direction="out"/>
+    </method>
+    <method name="Connect">
+      <annotation name="org.freedesktop.DBus.Method.NoReply" value="true"/>
+    </method>
+    <signal name="ConnectionResult">
+      <arg name="signalArg0" type="(ns)" direction="out"/>
+    </signal>
+    <method name="GetScanInfo">
+      <arg name="age" type="q" direction="out"/>
+      <arg name="scanList" type="a(sn)" direction="out"/>
+    </method>
+    <method name="Offboard">
+      <annotation name="org.freedesktop.DBus.Method.NoReply" value="true"/>
+    </method>
+    <property name="LastError" type="(ns)" access="read"/>
+    <property name="State" type="n" access="read"/>
+    <property name="Version" type="q" access="read"/>
+    <annotation name="org.alljoyn.Bus.Secure" value="true"/>
+  </interface>
+  <interface name="org.freedesktop.DBus.Introspectable">
+    <method name="Introspect">
+      <arg name="data" type="s" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.allseen.Introspectable">
+    <method name="GetDescriptionLanguages">
+      <arg name="languageTags" type="as" direction="out"/>
+    </method>
+    <method name="IntrospectWithDescription">
+      <arg name="languageTag" type="s" direction="in"/>
+      <arg name="data" type="s" direction="out"/>
+    </method>
+    <annotation name="org.alljoyn.Bus.Secure" value="off"/>
+  </interface>
+</node>

@@ -1,0 +1,58 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://standards.freedesktop.org/dbus/introspect-1.0.dtd">
+<node>
+  <interface name="net.allplay.Firmware">
+    <signal name="AutoUpdateChanged">
+      <arg name="AutoUpdate" type="b" direction="out"/>
+    </signal>
+    <method name="Check">
+      <arg name="avail" type="b" direction="out"/>
+      <arg name="version" type="s" direction="out"/>
+      <arg name="url" type="s" direction="out"/>
+    </method>
+    <method name="ClearUpdateStatus">
+    </method>
+    <method name="SetMcuVersion">
+      <arg name="version" type="s" direction="in"/>
+      <arg name="reboot" type="i" direction="in"/>
+    </method>
+    <signal name="StartMcuUpdate">
+    </signal>
+    <method name="Update">
+      <annotation name="org.freedesktop.DBus.Method.NoReply" value="true"/>
+    </method>
+    <signal name="UpdateAvailable">
+      <arg name="version" type="s" direction="out"/>
+      <arg name="url" type="s" direction="out"/>
+    </signal>
+    <method name="UpdateFromURL">
+      <arg name="url" type="s" direction="in"/>
+      <annotation name="org.freedesktop.DBus.Method.NoReply" value="true"/>
+    </method>
+    <signal name="UpdateStatus">
+      <arg name="status" type="i" direction="out"/>
+    </signal>
+    <signal name="UpdateStatusChanged">
+      <arg name="status" type="(idb)" direction="out"/>
+    </signal>
+    <property name="AutoUpdate" type="b" access="readwrite"/>
+    <property name="CurrentVersion" type="s" access="read"/>
+    <property name="UpdateStatus" type="(idb)" access="read"/>
+    <property name="Version" type="q" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.DBus.Introspectable">
+    <method name="Introspect">
+      <arg name="data" type="s" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.allseen.Introspectable">
+    <method name="GetDescriptionLanguages">
+      <arg name="languageTags" type="as" direction="out"/>
+    </method>
+    <method name="IntrospectWithDescription">
+      <arg name="languageTag" type="s" direction="in"/>
+      <arg name="data" type="s" direction="out"/>
+    </method>
+    <annotation name="org.alljoyn.Bus.Secure" value="off"/>
+  </interface>
+</node>

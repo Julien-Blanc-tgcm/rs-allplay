@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSL-1.0
 //! Client de l'interface `net.allplay.mcu_system`.
 
-use alljoyn::{alljoyn_client, alljoyn_client_impl, AllJoynValue, BusAttachment, BusError, Signal};
+use alljoyn::{alljoyn_client, alljoyn_client_impl, AllJoynValue, BusAttachment, BusError};
 
 use crate::{
     constants::MCU_SYSTEM_INTERFACE,

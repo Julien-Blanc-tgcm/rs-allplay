@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use alljoyn::{alljoyn_client, alljoyn_client_impl, AllJoynValue, BusAttachment, BusError, Signal};
+use alljoyn::{alljoyn_client, alljoyn_client_impl, AllJoynValue, BusAttachment, BusError};
 
 use crate::{
     constants::{MCU_INTERFACE, MEDIA_PLAYER_INTERFACE, VOLUME_INTERFACE, ZONE_MANAGER_INTERFACE},

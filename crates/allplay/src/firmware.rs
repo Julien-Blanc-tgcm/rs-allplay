@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: BSL-1.0
 //! Client de l'interface `net.allplay.Firmware`.
 
-use alljoyn::{
-    alljoyn_client, alljoyn_client_impl, AllJoynValue, BusAttachment, BusError, Signal, Value,
-};
+use alljoyn::{alljoyn_client, alljoyn_client_impl, AllJoynValue, BusAttachment, BusError, Value};
 
 use crate::{constants::FIRMWARE_INTERFACE, property, transport, types::FirmwareUpdateStatus};
 

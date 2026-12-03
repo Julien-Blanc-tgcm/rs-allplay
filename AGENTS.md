@@ -48,6 +48,10 @@ les XML d'introspection réels et sur les sources ou traces disponibles.
   committés, le signaler clairement dans la réponse finale.
 - Même quand un commit est demandé, ne jamais viser `main` : proposer une
   branche et laisser la relecture humaine décider de la fusion.
+- Tout commit produit par un agent doit inclure un trailer
+  `Co-authored-by: <nom de l'agent> <adresse>` en utilisant le nom de l'agent
+  qui a réellement travaillé (jamais un nom générique), afin de tracer la
+  génération assistée.
 - Signaler les choix protocolaires incertains plutôt que de les masquer.
 - Ne pas inclure de données réelles d'un device ou d'un réseau personnel
   (SSID, adresses IP ou MAC, nom de device, identifiant de session, etc.) dans

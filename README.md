@@ -20,7 +20,8 @@ l'implémentation AllJoyn.
 ```
 .
 ├── crates/
-│   └── allplay/       # briques du protocole AllPlay
+│   ├── allplay/        # briques du protocole AllPlay (clients typés)
+│   └── allplay-server/ # serveur AllPlay basé sur les macros de service AllJoyn
 ├── introspection/     # XML d'introspection relevés sur un device AllPlay réel
 ├── Cargo.toml         # workspace
 └── LICENSE            # BSL-1.0
@@ -98,6 +99,100 @@ println!("état : {}", state.state);
 Les structures AllJoyn composées (`MediaItem`, `PlayState`, `ZoneInfo`,
 `BatteryState`, `NetworkInfo`, ...) sont dans `allplay::types` et sont
 réexportées à la racine du crate.
+
+## Serveur AllPlay
+
+Le crate `allplay-server` expose l'autre face du protocole : il publie les
+interfaces relevées dans `introspection/` avec les macros de service
+d'`alljoyn`. Il fournit deux services :
+
+| Service | Interfaces | Objet(s) | Port |
+| --- | --- | --- | --- |
+| `MediaPlayerService` | `net.allplay.MediaPlayer`, `net.allplay.ZoneManager`, `net.allplay.MCU`, `org.alljoyn.Control.Volume` | `/net/allplay/MediaPlayer` | `1` |
+| `SystemService` | `net.allplay.Firmware`, `net.allplay.mcu_system`, `net.allplay.mcu_system.Bluetooth.Control` | `/net/allplay/Firmware`, `/net/allplay/mcu_system` | `1000` |
+
+La logique applicative n'est pas codée dans le crate : chaque interface est
+associée à un trait (`MediaPlayerHandler`, `ZoneManagerHandler`, `McuHandler`,
+`VolumeHandler`, `FirmwareHandler`, `McuSystemHandler`,
+`BluetoothControlHandler`). Toutes les méthodes ont une implémentation par
+défaut qui répond `NotSupported`, il suffit donc de redéfinir celles que le
+device prend en charge :
+
+```rust,ignore
+use allplay_server::{
+    alljoyn::BusAttachment, McuHandler, MediaPlayerHandler, MediaPlayerService,
+    VolumeHandler, ZoneManagerHandler,
+};
+
+struct Device;
+
+impl MediaPlayerHandler for Device {
+    async fn play(
+        &self,
+        _item_index: i32,
+        _start_position_msecs: i64,
+        _pause_state_only: bool,
+    ) -> allplay_server::HandlerResult<()> {
+        // Démarrer la lecture...
+        Ok(())
+    }
+
+    async fn version(&self) -> allplay_server::HandlerResult<u16> {
+        Ok(1)
+    }
+}
+
+impl ZoneManagerHandler for Device {}
+impl McuHandler for Device {}
+impl VolumeHandler for Device {}
+
+let bus = BusAttachment::new();
+bus.connect_tcp("127.0.0.1:9955").await?;
+
+let service = MediaPlayerService::new(Device);
+let mut registration = service
+    .register_alljoyn_as(&bus, ":example.device")
+    .await?;
+
+loop {
+    tokio::select! {
+        incoming = bus.receive() => {
+            let message = incoming?;
+            if !service.dispatch_alljoyn(&bus, &message).await? {
+                // Le message ne concerne pas cet endpoint.
+            }
+        }
+        event = registration.sessions.recv() => {
+            // Répondre aux demandes de session.
+        }
+    }
+}
+```
+
+L'application garde la main sur la boucle Tokio, les sessions et les noms de
+service : les services ne prennent qu'un `&BusAttachment` et ne bloquent pas.
+Les émetteurs de signaux et de `PropertiesChanged` générés par les macros sont
+accessibles via les objets exposés par les services, par exemple
+`service.media_player().org_alljoyn_control_volume_volume_changed(&bus, 42)`
+ou, pour un signal sans argument,
+`service.media_player().emit_media_player_end_of_playback(&bus)`.
+
+Les interfaces d'un même objet sont regroupées dans une seule structure
+annotée par la macro : `MediaPlayerObject` pour `/net/allplay/MediaPlayer`,
+`FirmwareObject` et `McuSystemObject` pour les deux objets du endpoint système.
+Les propriétés homonymes (`Version`, `Enabled`) conservent leur nom AllJoyn
+mais reçoivent des méthodes Rust distinctes ; la macro préfixe les émetteurs
+`PropertiesChanged` par le nom de l'interface. Les descriptions d'objets
+produites par les macros sont rassemblées pour une inscription et une annonce
+`About` uniques. Les méthodes `Firmware.Update` et `Firmware.UpdateFromURL`
+sont déclarées avec `no_reply = true` et portent donc l'annotation
+`org.freedesktop.DBus.Method.NoReply` dans l'introspection.
+
+Limites actuelles : les interfaces AllJoyn standard (`org.alljoyn.About`,
+`org.alljoyn.Config`, `org.alljoyn.Onboarding`, `org.alljoyn.Icon`) ne sont pas
+encore exposées côté serveur, seule l'annonce `About` est émise à
+l'enregistrement ; le dispatch généré par `alljoyn` renvoie encore une réponse
+vide aux méthodes `NoReply`.
 
 ## État du projet
 

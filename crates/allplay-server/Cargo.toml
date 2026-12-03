@@ -1,0 +1,14 @@
+[package]
+name = "allplay-server"
+description = "Implémentation serveur d'AllPlay au-dessus d'AllJoyn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alljoyn.workspace = true
+allplay.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "rt"] }

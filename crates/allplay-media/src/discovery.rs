@@ -60,15 +60,21 @@ impl From<BusError> for DiscoveryError {
 ///
 /// Le répertoire [`Zones`] est mis à jour au fil des événements :
 ///
-/// 1. un nom de service annoncé est relié à son propriétaire unique avec
-///    `GetNameOwner` ;
-/// 2. l'annonce `About` correspondante est reconnue par son `sender` ;
+/// 1. une annonce `About` est reconnue par la présence de l'objet média
+///    `/net/allplay/MediaPlayer` ;
+/// 2. le nom de service bien connu du lecteur est retrouvé à partir de son nom
+///    unique : le routeur qui a relayé l'annonce expose ses noms avec
+///    `ListNames` et `GetNameOwner` permet de sélectionner celui qui appartient
+///    à l'émetteur ;
 /// 3. une session est ouverte et `GetPlayerInfo` fournit la zone du lecteur ;
 /// 4. le lecteur est inséré dans [`Zones`], ce qui crée sa zone s'il en est le
 ///    maître ou le rattache à une zone existante s'il est esclave.
 ///
-/// Une annonce reçue avant l'événement de découverte de son propriétaire est
-/// conservée en attente puis traitée dès que la correspondance est connue.
+/// `FindAdvertisedName` reste utilisé lorsqu'un routeur annonce réellement ses
+/// noms. Les devices AllPlay de Qualcomm ne le font pas toujours : ils se
+/// signalent uniquement par leurs annonces `About`, d'où la résolution par
+/// `ListNames`. Une annonce dont le nom n'a pas encore pu être résolu est
+/// conservée en attente jusqu'à la prochaine annonce du même lecteur.
 ///
 /// # Exemple
 ///
@@ -127,8 +133,9 @@ impl<'a> Discovery<'a> {
     /// Enregistre une annonce AllJoyn.
     ///
     /// Les annonces qui ne concernent pas l'objet média AllPlay sont ignorées.
-    /// Si le propriétaire du nom n'est pas encore connu, l'annonce est mise en
-    /// attente. Renvoie `true` si le répertoire de zones a changé.
+    /// Si le nom de service du lecteur n'est pas encore connu, il est résolu
+    /// auprès du routeur émetteur. Renvoie `true` si le répertoire de zones a
+    /// changé.
     pub async fn ingest_announcement(
         &mut self,
         announcement: AboutAnnouncement,
@@ -138,8 +145,19 @@ impl<'a> Discovery<'a> {
         }
 
         if self.well_known_for_owner(&announcement.sender).is_none() {
-            self.pending.push(announcement);
-            return Ok(false);
+            match self.resolve_well_known_name(&announcement.sender).await? {
+                Some(name) => {
+                    self.names.insert(name, announcement.sender.clone());
+                    // Cette annonce est la plus récente : les copies en attente
+                    // du même lecteur sont devenues inutiles.
+                    self.pending
+                        .retain(|pending| pending.sender != announcement.sender);
+                }
+                None => {
+                    self.pending.push(announcement);
+                    return Ok(false);
+                }
+            }
         }
 
         self.process_announcement(announcement).await
@@ -372,11 +390,78 @@ impl<'a> Discovery<'a> {
             .map(|(name, _)| PlayerId::new(name))
     }
 
+    /// Retrouve le nom de service bien connu qui appartient à `owner`.
+    ///
+    /// Le nom unique d'un device relayé (`:GUID.n`) porte le GUID de son
+    /// routeur ; le démon de ce routeur répond sur `:GUID.1`. On l'interroge
+    /// avec `ListNames`, puis on sélectionne le nom média dont `GetNameOwner`
+    /// renvoie exactement `owner`. Le routeur local est essayé en premier pour
+    /// les lecteurs connectés directement.
+    async fn resolve_well_known_name(&self, owner: &str) -> Result<Option<String>, BusError> {
+        let mut destinations = vec![DBUS_SERVICE.to_owned()];
+        if let Some(daemon) = relay_daemon_name(owner) {
+            if daemon != DBUS_SERVICE {
+                destinations.push(daemon);
+            }
+        }
+
+        for destination in destinations {
+            let names = match self.list_names(&destination).await {
+                Ok(names) => names,
+                Err(BusError::RemoteError(_)) => continue,
+                Err(error) => return Err(error),
+            };
+
+            for name in names {
+                if !is_media_service_name(&name) {
+                    continue;
+                }
+                match self.name_owner_at(&destination, &name).await {
+                    Ok(Some(name_owner)) if name_owner == owner => return Ok(Some(name)),
+                    Ok(_) => {}
+                    Err(BusError::RemoteError(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Liste les noms connus d'un routeur avec `ListNames`.
+    async fn list_names(&self, destination: &str) -> Result<Vec<String>, BusError> {
+        let values = self
+            .bus
+            .proxy_object(destination, DBUS_PATH)
+            .call_method(DBUS_INTERFACE, "ListNames", "", &[])
+            .await?;
+
+        match values.as_slice() {
+            [Value::Array { values, .. }] => Ok(values
+                .iter()
+                .filter_map(|value| match value {
+                    Value::String(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect()),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// Résout le propriétaire unique d'un nom de service avec `GetNameOwner`.
     async fn name_owner(&self, name: &str) -> Result<Option<String>, BusError> {
+        self.name_owner_at(DBUS_SERVICE, name).await
+    }
+
+    /// Résout un nom de service auprès d'un routeur donné.
+    async fn name_owner_at(
+        &self,
+        destination: &str,
+        name: &str,
+    ) -> Result<Option<String>, BusError> {
         let result = self
             .bus
-            .proxy_object(DBUS_SERVICE, DBUS_PATH)
+            .proxy_object(destination, DBUS_PATH)
             .call_method(
                 DBUS_INTERFACE,
                 "GetNameOwner",
@@ -394,6 +479,19 @@ impl<'a> Discovery<'a> {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Renvoie le nom unique du démon du routeur qui a relayé `owner`.
+///
+/// Un device relayé porte un nom unique `:GUID.n` ; le démon de son routeur
+/// répond sur `:GUID.1`. Les noms qui ne suivent pas ce format ne permettent
+/// pas de retrouver le routeur.
+fn relay_daemon_name(owner: &str) -> Option<String> {
+    let (prefix, index) = owner.rsplit_once('.')?;
+    if !prefix.starts_with(':') || index.parse::<u32>().is_err() {
+        return None;
+    }
+    Some(format!("{prefix}.1"))
 }
 
 /// Indique si un nom annoncé peut correspondre à un endpoint média AllPlay.
@@ -463,5 +561,16 @@ mod tests {
             ":1.1",
             "org.example.Other"
         )));
+    }
+
+    #[test]
+    fn a_relayed_name_points_to_its_router_daemon() {
+        assert_eq!(
+            relay_daemon_name(":7nt-S0Yk.6").as_deref(),
+            Some(":7nt-S0Yk.1")
+        );
+        assert_eq!(relay_daemon_name(":1.1").as_deref(), Some(":1.1"));
+        assert_eq!(relay_daemon_name("org.example.Player"), None);
+        assert_eq!(relay_daemon_name(":7nt-S0Yk.x"), None);
     }
 }

@@ -9,18 +9,20 @@ use allplay::{McuClient, MediaPlayerClient, VolumeClient, ZoneManagerClient};
 
 /// Préfixe des noms de service bien connus des lecteurs AllPlay.
 ///
-/// Un lecteur est identifié par `net.allplay.MediaPlayer.i<deviceId>`. C'est
-/// ce nom complet que `GetPlayerInfo` place dans le champ `leadPlayer` d'une
-/// zone, et c'est aussi celui qu'attend `ZoneManager.CreateZone` pour la liste
-/// des esclaves.
+/// Un lecteur est identifié par `net.allplay.MediaPlayer.i<deviceId>`. Les
+/// devices Qualcomm complètent souvent ce nom par un suffixe propre au device
+/// (par exemple `net.allplay.MediaPlayer.i<deviceId>.rLX4G7Uzl`). C'est ce nom
+/// complet que `GetPlayerInfo` place dans le champ `leadPlayer` d'une zone, et
+/// c'est aussi celui qu'attend `ZoneManager.CreateZone` pour la liste des
+/// esclaves.
 pub const PLAYER_NAME_PREFIX: &str = "net.allplay.MediaPlayer.i";
 
 /// Identité AllJoyn d'un lecteur.
 ///
 /// L'identité retenue est le nom de service bien connu du endpoint média
-/// (`net.allplay.MediaPlayer.i<deviceId>`). Elle est stable pendant toute la
-/// vie du device, contrairement au nom unique (`:1.42`) qui change à chaque
-/// connexion au routeur.
+/// (`net.allplay.MediaPlayer.i<deviceId>` et son éventuel suffixe). Elle est
+/// stable pendant toute la vie du device, contrairement au nom unique (`:1.42`)
+/// qui change à chaque connexion au routeur.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlayerId(String);
 
@@ -37,8 +39,9 @@ impl PlayerId {
 
     /// Renvoie l'identifiant du device, sans le préfixe AllPlay.
     ///
-    /// Si le nom ne commence pas par [`PLAYER_NAME_PREFIX`], le nom complet est
-    /// renvoyé tel quel.
+    /// Le résultat peut encore contenir le suffixe propre au device. Si le nom
+    /// ne commence pas par [`PLAYER_NAME_PREFIX`], le nom complet est renvoyé
+    /// tel quel.
     pub fn device_id(&self) -> &str {
         self.0
             .strip_prefix(PLAYER_NAME_PREFIX)

@@ -114,11 +114,22 @@ le découpage multi-room à partir de la découverte AllJoyn :
 - dès qu'un maître est découvert, ses esclaves quittent `NoZone` et rejoignent
   sa zone.
 
-`Discovery` écoute les annonces `About`, relie chaque nom annoncé à son
-propriétaire unique avec `GetNameOwner`, ouvre une session vers le endpoint
-média et interroge `GetPlayerInfo`. Le répertoire `Zones` peut aussi être
-rempli manuellement, ce qui facilite les tests et les applications qui
-disposent déjà de leurs propres informations de découverte.
+`Discovery` écoute les annonces `About`, retrouve le nom de service bien connu
+du lecteur auprès du routeur qui a relayé l'annonce (`ListNames` puis
+`GetNameOwner`), ouvre une session vers le endpoint média et interroge
+`GetPlayerInfo`. Ce détour est nécessaire car les devices AllPlay de Qualcomm
+n'émettent pas toujours de `FoundAdvertisedName` : leurs annonces `About`
+suffisent à les identifier. Le répertoire `Zones` peut aussi être rempli
+manuellement, ce qui facilite les tests et les applications qui disposent déjà
+de leurs propres informations de découverte.
+
+L'exemple `discover_zones` affiche l'arborescence des zones après cinq
+secondes de découverte :
+
+```sh
+cargo run -p allplay-media --example discover_zones
+cargo run -p allplay-media --example discover_zones -- 192.0.2.10:9955
+```
 
 ```rust,ignore
 use allplay_media::alljoyn::BusAttachment;

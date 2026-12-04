@@ -93,6 +93,21 @@ fn print_zones(zones: &Zones) {
             );
         }
     }
+
+    print_service_names(zones);
+}
+
+/// Affiche les noms de service AllJoyn complets des lecteurs.
+///
+/// Deux relevés séparés par un redémarrage du lecteur permettent de vérifier
+/// la stabilité du nom : le `deviceId` devrait rester identique, tandis que le
+/// suffixe d'instance ajouté par certains devices peut changer.
+fn print_service_names(zones: &Zones) {
+    println!("\nNoms de service AllJoyn observés :");
+    for player in zones.players() {
+        println!("  {} : {}", player.info.display_name, player.id.as_str());
+        println!("      destination de session : {}", player.unique_name);
+    }
 }
 
 /// Formate un lecteur avec son nom d'affichage et son identifiant de device.

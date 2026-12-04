@@ -10,5 +10,5 @@ allplay-client-base.workspace = true
 tokio = { version = "1", features = ["macros"] }
 
 [dev-dependencies]
-allplay-server = { path = "../allplay-server" }
+allplay-server-base = { path = "../allplay-server-base" }
 tokio = { version = "1", features = ["macros", "net", "rt", "time"] }

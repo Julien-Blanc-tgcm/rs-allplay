@@ -1,5 +1,5 @@
 [package]
-name = "allplay-server"
+name = "allplay-server-base"
 description = "Implémentation serveur d'AllPlay au-dessus d'AllJoyn"
 version.workspace = true
 edition.workspace = true

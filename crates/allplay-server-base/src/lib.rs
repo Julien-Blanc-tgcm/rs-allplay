@@ -39,7 +39,7 @@
 //! client AllJoyn. Il suffit de redéfinir les méthodes prises en charge :
 //!
 //! ```no_run
-//! use allplay_server::{
+//! use allplay_server_base::{
 //!     alljoyn::BusAttachment, BluetoothControlHandler, FirmwareHandler,
 //!     HandlerResult, McuHandler, McuSystemHandler, MediaPlayerHandler,
 //!     MediaPlayerService, ServiceError, SystemService, VolumeHandler,
@@ -94,15 +94,15 @@
 //! le même que pour un service AllJoyn classique :
 //!
 //! ```no_run
-//! # use allplay_server::{
+//! # use allplay_server_base::{
 //! #     alljoyn::{BusAttachment, MessageType, SessionPortEvent},
 //! #     MediaPlayerService, ServiceError,
 //! # };
 //! # struct Device;
-//! # impl allplay_server::MediaPlayerHandler for Device {}
-//! # impl allplay_server::ZoneManagerHandler for Device {}
-//! # impl allplay_server::McuHandler for Device {}
-//! # impl allplay_server::VolumeHandler for Device {}
+//! # impl allplay_server_base::MediaPlayerHandler for Device {}
+//! # impl allplay_server_base::ZoneManagerHandler for Device {}
+//! # impl allplay_server_base::McuHandler for Device {}
+//! # impl allplay_server_base::VolumeHandler for Device {}
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let bus = BusAttachment::new();
 //! bus.connect_tcp("127.0.0.1:9955").await?;
@@ -118,7 +118,7 @@
 //!             {
 //!                 bus.reply_with_error(
 //!                     &message,
-//!                     allplay_server::alljoyn::names::DBUS_ERROR_UNKNOWN_OBJECT,
+//!                     allplay_server_base::alljoyn::names::DBUS_ERROR_UNKNOWN_OBJECT,
 //!                     "objet non exporté",
 //!                 ).await?;
 //!             }
@@ -144,7 +144,7 @@
 //! seulement le bus :
 //!
 //! ```no_run
-//! # use allplay_server::{
+//! # use allplay_server_base::{
 //! #     alljoyn::BusAttachment, McuHandler, MediaPlayerHandler, MediaPlayerService,
 //! #     VolumeHandler, ZoneManagerHandler,
 //! # };

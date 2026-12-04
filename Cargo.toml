@@ -2,7 +2,7 @@
 members = [
     "crates/allplay-client-base",
     "crates/allplay-media",
-    "crates/allplay-server",
+    "crates/allplay-server-base",
 ]
 resolver = "2"
 

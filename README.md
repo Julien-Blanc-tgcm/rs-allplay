@@ -22,7 +22,7 @@ l'implémentation AllJoyn.
 ├── crates/
 │   ├── allplay-client-base/  # briques du protocole AllPlay (clients typés)
 │   ├── allplay-media/        # zones et lecteurs reconstruits par découverte
-│   └── allplay-server/       # serveur AllPlay basé sur les macros de service AllJoyn
+│   └── allplay-server-base/  # serveur AllPlay basé sur les macros de service AllJoyn
 ├── introspection/     # XML d'introspection relevés sur un device AllPlay réel
 ├── Cargo.toml         # workspace
 └── LICENSE            # BSL-1.0
@@ -180,7 +180,7 @@ pas documentée publiquement par Qualcomm.
 
 ## Serveur AllPlay
 
-Le crate `allplay-server` expose l'autre face du protocole : il publie les
+Le crate `allplay-server-base` expose l'autre face du protocole : il publie les
 interfaces relevées dans `introspection/` avec les macros de service
 d'`alljoyn`. Il fournit deux services :
 
@@ -197,7 +197,7 @@ défaut qui répond `NotSupported`, il suffit donc de redéfinir celles que le
 device prend en charge :
 
 ```rust,ignore
-use allplay_server::{
+use allplay_server_base::{
     alljoyn::BusAttachment, McuHandler, MediaPlayerHandler, MediaPlayerService,
     VolumeHandler, ZoneManagerHandler,
 };
@@ -210,12 +210,12 @@ impl MediaPlayerHandler for Device {
         _item_index: i32,
         _start_position_msecs: i64,
         _pause_state_only: bool,
-    ) -> allplay_server::HandlerResult<()> {
+    ) -> allplay_server_base::HandlerResult<()> {
         // Démarrer la lecture...
         Ok(())
     }
 
-    async fn version(&self) -> allplay_server::HandlerResult<u16> {
+    async fn version(&self) -> allplay_server_base::HandlerResult<u16> {
         Ok(1)
     }
 }

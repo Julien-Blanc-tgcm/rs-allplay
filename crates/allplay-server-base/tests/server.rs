@@ -8,22 +8,22 @@
 
 use std::sync::Mutex;
 
-use allplay_server::alljoyn::names::{
+use allplay_server_base::alljoyn::names::{
     DBUS_ERROR_UNKNOWN_INTERFACE, DBUS_ERROR_UNKNOWN_METHOD, DBUS_INTROSPECTABLE_SERVICE,
     DBUS_PROPERTIES_SERVICE,
 };
-use allplay_server::alljoyn::{
+use allplay_server_base::alljoyn::{
     encode_body, read_message, Endian, HeaderField, Message, MessageType, SignatureType, Value,
     HEADER_FIELD_ERROR_NAME, HEADER_FIELD_INTERFACE, HEADER_FIELD_MEMBER, HEADER_FIELD_PATH,
     HEADER_FIELD_SIGNATURE, MESSAGE_VERSION,
 };
-use allplay_server::allplay_client_base::constants::{
+use allplay_server_base::allplay_client_base::constants::{
     BLUETOOTH_CONTROL_INTERFACE, FIRMWARE_INTERFACE, FIRMWARE_PATH, MCU_INTERFACE,
     MCU_SYSTEM_INTERFACE, MCU_SYSTEM_PATH, MEDIA_PLAYER_INTERFACE, MEDIA_PLAYER_PATH,
     VOLUME_INTERFACE, ZONE_MANAGER_INTERFACE,
 };
-use allplay_server::system::{FIRMWARE_INTERFACES, MCU_SYSTEM_INTERFACES};
-use allplay_server::{
+use allplay_server_base::system::{FIRMWARE_INTERFACES, MCU_SYSTEM_INTERFACES};
+use allplay_server_base::{
     BluetoothControlHandler, FirmwareHandler, HandlerResult, McuHandler, McuSystemHandler,
     MediaPlayerHandler, MediaPlayerService, ServiceError, SystemService, VolumeHandler,
     ZoneManagerHandler,
@@ -160,11 +160,11 @@ fn error_name(message: &Message) -> Option<&str> {
 }
 
 async fn bus_with_duplex() -> (
-    allplay_server::alljoyn::BusAttachment,
+    allplay_server_base::alljoyn::BusAttachment,
     tokio::io::DuplexStream,
 ) {
     let (client, server) = tokio::io::duplex(64 * 1024);
-    let bus = allplay_server::alljoyn::BusAttachment::new();
+    let bus = allplay_server_base::alljoyn::BusAttachment::new();
     bus.connect_stream(client).await.expect("connect bus");
     (bus, server)
 }

@@ -11,7 +11,7 @@ use std::fmt;
 /// propres erreurs avec [`From`] :
 ///
 /// ```
-/// use allplay_server::ServiceError;
+/// use allplay_server_base::ServiceError;
 ///
 /// struct PlayerError;
 ///

@@ -11,7 +11,7 @@ use allplay_client_base::alljoyn::{
 use allplay_client_base::constants::MEDIA_PLAYER_SERVICE;
 use allplay_client_base::types::ZoneInfo;
 use allplay_media::{Discovery, Zones};
-use allplay_server::{
+use allplay_server_base::{
     HandlerResult, McuHandler, MediaPlayerHandler, MediaPlayerService, VolumeHandler,
     ZoneManagerHandler,
 };

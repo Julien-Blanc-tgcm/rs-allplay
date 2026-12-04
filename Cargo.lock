@@ -63,12 +63,12 @@ name = "allplay-media"
 version = "0.1.0"
 dependencies = [
  "allplay-client-base",
- "allplay-server",
+ "allplay-server-base",
  "tokio",
 ]
 
 [[package]]
-name = "allplay-server"
+name = "allplay-server-base"
 version = "0.1.0"
 dependencies = [
  "alljoyn",

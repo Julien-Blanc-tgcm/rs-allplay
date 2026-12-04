@@ -41,7 +41,7 @@ pub const INTERFACES: &[&str] = &[
 /// # Exemple
 ///
 /// ```no_run
-/// use allplay_server::{
+/// use allplay_server_base::{
 ///     McuHandler, MediaPlayerHandler, MediaPlayerService, ServiceError, VolumeHandler,
 ///     ZoneManagerHandler,
 /// };
@@ -66,7 +66,7 @@ pub const INTERFACES: &[&str] = &[
 /// impl McuHandler for Player {}
 /// impl VolumeHandler for Player {}
 ///
-/// # async fn example(bus: &allplay_server::alljoyn::BusAttachment) -> Result<(), Box<dyn std::error::Error>> {
+/// # async fn example(bus: &allplay_server_base::alljoyn::BusAttachment) -> Result<(), Box<dyn std::error::Error>> {
 /// let service = MediaPlayerService::new(Player::default());
 /// let registration = service.register_alljoyn_as(bus, ":example.device").await?;
 /// // Boucle applicative : service.dispatch_alljoyn(&bus, &message).await?

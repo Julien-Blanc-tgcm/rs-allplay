@@ -132,6 +132,11 @@ infinie empêcherait de traiter les noms qu'il annonce. Le répertoire `Zones`
 peut aussi être rempli manuellement, ce qui facilite les tests et les
 applications qui disposent déjà de leurs propres informations de découverte.
 
+Le nom bien connu d'un lecteur reste identique d'un redémarrage du device à
+l'autre (y compris son éventuel suffixe d'instance) ; seul le nom unique change
+à chaque connexion. `PlayerId` s'appuie donc sur ce nom pour identifier un
+lecteur, et `PlayerId::device_id` en extrait la partie stable `i<deviceId>`.
+
 L'exemple `discover_zones` affiche l'arborescence des zones après cinq
 secondes de découverte :
 

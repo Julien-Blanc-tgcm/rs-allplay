@@ -89,6 +89,10 @@ impl From<BusError> for DiscoveryError {
 /// par `ListNames`. Une annonce dont le nom n'a pas encore pu être résolu est
 /// conservée en attente jusqu'à la prochaine annonce du même lecteur.
 ///
+/// Ce nom bien connu reste identique d'un redémarrage du device à l'autre
+/// (vérifié sur un device réel) : il sert donc d'identité stable de lecteur,
+/// contrairement au nom unique relayé par le routeur.
+///
 /// Les appels de résolution sont bornés à deux secondes : le routeur de
 /// référence ne répond pas aux appels adressés au démon d'un routeur distant,
 /// et une attente infinie empêcherait de traiter les noms annoncés.

@@ -20,9 +20,10 @@ pub const PLAYER_NAME_PREFIX: &str = "net.allplay.MediaPlayer.i";
 /// Identité AllJoyn d'un lecteur.
 ///
 /// L'identité retenue est le nom de service bien connu du endpoint média
-/// (`net.allplay.MediaPlayer.i<deviceId>` et son éventuel suffixe). Elle est
-/// stable pendant toute la vie du device, contrairement au nom unique (`:1.42`)
-/// qui change à chaque connexion au routeur.
+/// (`net.allplay.MediaPlayer.i<deviceId>` et son éventuel suffixe). Elle reste
+/// identique d'une connexion à l'autre et d'un redémarrage du device à l'autre
+/// (vérifié sur un device réel), contrairement au nom unique (`:1.42`) qui
+/// change à chaque connexion au routeur.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlayerId(String);
 

@@ -37,15 +37,17 @@ impl PlayerId {
         &self.0
     }
 
-    /// Renvoie l'identifiant du device, sans le préfixe AllPlay.
+    /// Renvoie l'identifiant du device, sans le préfixe AllPlay ni le suffixe
+    /// d'instance ajouté par certains devices.
     ///
-    /// Le résultat peut encore contenir le suffixe propre au device. Si le nom
-    /// ne commence pas par [`PLAYER_NAME_PREFIX`], le nom complet est renvoyé
-    /// tel quel.
+    /// Par exemple, `net.allplay.MediaPlayer.i<deviceId>.rLX4G7Uzl` donne
+    /// `<deviceId>`. Si le nom ne commence pas par [`PLAYER_NAME_PREFIX`], le
+    /// nom complet est renvoyé tel quel.
     pub fn device_id(&self) -> &str {
-        self.0
-            .strip_prefix(PLAYER_NAME_PREFIX)
-            .unwrap_or(self.0.as_str())
+        let Some(rest) = self.0.strip_prefix(PLAYER_NAME_PREFIX) else {
+            return self.0.as_str();
+        };
+        rest.rsplit_once('.').map(|(id, _)| id).unwrap_or(rest)
     }
 }
 
@@ -132,7 +134,11 @@ impl PlayerZone {
 pub struct Player {
     /// Nom de service bien connu du endpoint média.
     pub id: PlayerId,
-    /// Nom unique AllJoyn utilisé pour la session en cours.
+    /// Nom AllJoyn utilisé comme destination pour ce lecteur.
+    ///
+    /// Il s'agit du nom unique relayé quand le routeur permet de le relier au
+    /// nom bien connu, sinon du nom bien connu annoncé (par exemple avec le
+    /// routeur AllJoyn de référence).
     pub unique_name: String,
     /// Port de session annoncé par le lecteur.
     pub session_port: u16,
@@ -217,6 +223,13 @@ mod tests {
         let id = PlayerId::new("net.allplay.MediaPlayer.iabcd");
 
         assert_eq!(id.as_str(), "net.allplay.MediaPlayer.iabcd");
+        assert_eq!(id.device_id(), "abcd");
+    }
+
+    #[test]
+    fn player_id_hides_the_instance_suffix() {
+        let id = PlayerId::new("net.allplay.MediaPlayer.iabcd.rLX4G7Uzl");
+
         assert_eq!(id.device_id(), "abcd");
     }
 

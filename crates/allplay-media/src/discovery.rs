@@ -3,11 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Duration;
 
 use allplay::alljoyn::{
     AboutAnnouncement, BusAttachment, BusError, DiscoveryEvent, FindAdvertisedNameReply, Value,
 };
-use allplay::constants::{MEDIA_PLAYER_INTERFACE, MEDIA_PLAYER_PATH, MEDIA_PLAYER_SERVICE};
+use allplay::constants::{
+    MEDIA_PLAYER_INTERFACE, MEDIA_PLAYER_PATH, MEDIA_PLAYER_PORT, MEDIA_PLAYER_SERVICE,
+};
 use allplay::{MediaPlayerClient, ZoneInfo};
 
 use crate::{Player, PlayerId, PlayerInfo, PlayerZone, Zones};
@@ -15,6 +18,13 @@ use crate::{Player, PlayerId, PlayerInfo, PlayerZone, Zones};
 const DBUS_SERVICE: &str = "org.freedesktop.DBus";
 const DBUS_PATH: &str = "/org/freedesktop/DBus";
 const DBUS_INTERFACE: &str = "org.freedesktop.DBus";
+
+/// Délai maximal accordé à une interrogation de noms.
+///
+/// Un routeur de référence ne répond pas aux appels adressés au démon d'un
+/// routeur distant : sans borne, la résolution resterait bloquée et les
+/// événements de découverte ne seraient jamais traités.
+const NAME_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Erreur remontée pendant la découverte ou l'interrogation d'un lecteur.
 #[derive(Debug)]
@@ -71,10 +81,17 @@ impl From<BusError> for DiscoveryError {
 ///    maître ou le rattache à une zone existante s'il est esclave.
 ///
 /// `FindAdvertisedName` reste utilisé lorsqu'un routeur annonce réellement ses
-/// noms. Les devices AllPlay de Qualcomm ne le font pas toujours : ils se
-/// signalent uniquement par leurs annonces `About`, d'où la résolution par
-/// `ListNames`. Une annonce dont le nom n'a pas encore pu être résolu est
+/// noms. C'est notamment le cas du routeur AllJoyn de référence : il fournit le
+/// nom bien connu directement, sans que `GetNameOwner` ne connaisse son
+/// propriétaire, et le lecteur est alors construit depuis ce nom. Les devices
+/// AllPlay de Qualcomm interrogés à travers un routeur qui ne rediffuse pas ces
+/// noms se signalent uniquement par leurs annonces `About`, d'où la résolution
+/// par `ListNames`. Une annonce dont le nom n'a pas encore pu être résolu est
 /// conservée en attente jusqu'à la prochaine annonce du même lecteur.
+///
+/// Les appels de résolution sont bornés à deux secondes : le routeur de
+/// référence ne répond pas aux appels adressés au démon d'un routeur distant,
+/// et une attente infinie empêcherait de traiter les noms annoncés.
 ///
 /// # Exemple
 ///
@@ -107,6 +124,12 @@ pub struct Discovery<'a> {
     zones: Zones,
     names: BTreeMap<String, String>,
     pending: Vec<AboutAnnouncement>,
+    /// Le routeur annonce les noms sans exposer leur propriétaire.
+    ///
+    /// C'est le comportement du routeur AllJoyn de référence : les lecteurs
+    /// sont alors construits directement depuis leur nom bien connu, sans
+    /// attendre la résolution inverse par `ListNames`.
+    advertised_names: bool,
 }
 
 impl<'a> Discovery<'a> {
@@ -117,6 +140,7 @@ impl<'a> Discovery<'a> {
             zones: Zones::new(),
             names: BTreeMap::new(),
             pending: Vec::new(),
+            advertised_names: false,
         }
     }
 
@@ -144,54 +168,88 @@ impl<'a> Discovery<'a> {
             return Ok(false);
         }
 
-        if self.well_known_for_owner(&announcement.sender).is_none() {
-            match self.resolve_well_known_name(&announcement.sender).await? {
-                Some(name) => {
-                    self.names.insert(name, announcement.sender.clone());
-                    // Cette annonce est la plus récente : les copies en attente
-                    // du même lecteur sont devenues inutiles.
-                    self.pending
-                        .retain(|pending| pending.sender != announcement.sender);
-                }
-                None => {
-                    self.pending.push(announcement);
-                    return Ok(false);
-                }
+        if self.well_known_for_owner(&announcement.sender).is_some() {
+            return self.process_announcement(announcement).await;
+        }
+
+        // Quand le routeur annonce les noms, chaque lecteur a déjà été
+        // construit depuis son nom bien connu : inutile de tenter une
+        // résolution inverse que le routeur de référence ne sait pas servir.
+        if self.advertised_names {
+            return Ok(false);
+        }
+
+        match self.resolve_well_known_name(&announcement.sender).await? {
+            Some(name) => {
+                self.names.insert(name, announcement.sender.clone());
+                // Cette annonce est la plus récente : les copies en attente
+                // du même lecteur sont devenues inutiles.
+                self.pending
+                    .retain(|pending| pending.sender != announcement.sender);
+            }
+            None => {
+                self.pending.push(announcement);
+                return Ok(false);
             }
         }
 
         self.process_announcement(announcement).await
     }
 
-    /// Enregistre un nom de service annoncé et relie son propriétaire unique.
+    /// Enregistre un nom de service annoncé.
     ///
-    /// Les annonces en attente dont le `sender` correspond au nouveau
-    /// propriétaire sont traitées immédiatement. Renvoie `true` si le
-    /// répertoire de zones a changé.
+    /// Avec un routeur qui possède encore l'association nom/propriétaire, le
+    /// nom est relié à son propriétaire unique et les annonces en attente sont
+    /// traitées. Avec un routeur qui expose seulement le nom bien connu, comme
+    /// le routeur AllJoyn de référence, le lecteur est construit directement
+    /// depuis ce nom. Renvoie `true` si le répertoire de zones a changé.
     pub async fn ingest_advertised_name(&mut self, name: &str) -> Result<bool, DiscoveryError> {
         if !is_media_service_name(name) {
             return Ok(false);
         }
 
-        let Some(owner) = self.name_owner(name).await? else {
-            return Ok(false);
-        };
-        if self.names.get(name) == Some(&owner) {
-            return Ok(false);
+        let id = PlayerId::new(name);
+        let owner = self.name_owner(name).await?;
+        let mut changed = false;
+
+        if let Some(owner) = &owner {
+            if self.names.get(name) != Some(owner) {
+                self.names.insert(name.to_owned(), owner.clone());
+                changed = self.flush_pending().await?;
+            }
         }
 
-        self.names.insert(name.to_owned(), owner);
-        self.flush_pending().await
+        // Le nom annoncé suffit à joindre la session quand le routeur ne sait
+        // pas à quel propriétaire il appartient (routeur de référence). Les
+        // annonces About ne sont alors plus la source des informations du
+        // lecteur. Tant que le routeur expose ses propriétaires, les annonces
+        // restent utilisées et le nom ne sert qu'à établir la correspondance.
+        if owner.is_none() {
+            changed |= self
+                .refresh_player(id, name.to_owned(), MEDIA_PLAYER_PORT)
+                .await?;
+            self.advertised_names = true;
+        }
+
+        Ok(changed)
     }
 
     /// Oublie un nom de service annoncé.
     ///
     /// Si c'était le dernier nom connu de son propriétaire, le lecteur associé
-    /// est retiré des zones et sa session est fermée. Renvoie `true` si le
-    /// répertoire de zones a changé.
+    /// est retiré des zones et sa session est fermée. Un lecteur construit
+    /// directement depuis son nom bien connu est retiré de la même façon.
+    /// Renvoie `true` si le répertoire de zones a changé.
     pub async fn forget_advertised_name(&mut self, name: &str) -> Result<bool, DiscoveryError> {
         let Some(owner) = self.names.remove(name) else {
-            return Ok(false);
+            let Some(player) = self.zones.remove(&PlayerId::new(name)) else {
+                return Ok(false);
+            };
+            let _ = self.bus.leave_session(player.session_id).await;
+            if self.zones.players().next().is_none() {
+                self.advertised_names = false;
+            }
+            return Ok(true);
         };
 
         self.pending
@@ -216,6 +274,9 @@ impl<'a> Discovery<'a> {
             return Ok(false);
         };
         let _ = self.bus.leave_session(player.session_id).await;
+        if self.zones.players().next().is_none() {
+            self.advertised_names = false;
+        }
         Ok(true)
     }
 
@@ -246,6 +307,9 @@ impl<'a> Discovery<'a> {
         let result: Result<(), DiscoveryError> = async {
             loop {
                 tokio::select! {
+                    // Les noms annoncés sont prioritaires : avec le routeur de
+                    // référence, ils évitent une résolution inverse coûteuse.
+                    biased;
                     event = discovery.recv() => {
                         match event? {
                             DiscoveryEvent::FoundAdvertisedName { name, .. } => {
@@ -286,11 +350,24 @@ impl<'a> Discovery<'a> {
         let id = self
             .well_known_for_owner(&announcement.sender)
             .expect("le propriétaire a été vérifié avant l'appel");
+        self.refresh_player(id, announcement.sender, announcement.session_port)
+            .await
+    }
+
+    /// Ouvre ou actualise la session d'un lecteur identifié par son nom.
+    ///
+    /// `destination` est le nom AllJoyn utilisé pour joindre la session : nom
+    /// unique relayé quand il est connu, sinon nom bien connu annoncé.
+    async fn refresh_player(
+        &mut self,
+        id: PlayerId,
+        destination: String,
+        session_port: u16,
+    ) -> Result<bool, DiscoveryError> {
         let existing = self.zones.player(&id).cloned();
 
         let same_session = existing.as_ref().is_some_and(|player| {
-            player.unique_name == announcement.sender
-                && player.session_port == announcement.session_port
+            player.unique_name == destination && player.session_port == session_port
         });
 
         if !same_session {
@@ -305,18 +382,16 @@ impl<'a> Discovery<'a> {
                 .as_ref()
                 .expect("same_session implique un lecteur existant")
                 .session_id;
-            match get_player_info(self.bus, &announcement.sender, session_id).await {
+            match get_player_info(self.bus, &destination, session_id).await {
                 Ok(info) => (session_id, info),
                 Err(_) => {
                     // La session a peut-être expiré : on la remplace.
                     let _ = self.bus.leave_session(session_id).await;
-                    self.join_and_fetch_info(&announcement.sender, announcement.session_port)
-                        .await?
+                    self.join_and_fetch_info(&destination, session_port).await?
                 }
             }
         } else {
-            self.join_and_fetch_info(&announcement.sender, announcement.session_port)
-                .await?
+            self.join_and_fetch_info(&destination, session_port).await?
         };
 
         let zone = match PlayerZone::from_zone_info(&zone_info) {
@@ -331,8 +406,8 @@ impl<'a> Discovery<'a> {
 
         let player = Player {
             id,
-            unique_name: announcement.sender,
-            session_port: announcement.session_port,
+            unique_name: destination,
+            session_port,
             session_id,
             info: PlayerInfo {
                 display_name,
@@ -408,7 +483,7 @@ impl<'a> Discovery<'a> {
         for destination in destinations {
             let names = match self.list_names(&destination).await {
                 Ok(names) => names,
-                Err(BusError::RemoteError(_)) => continue,
+                Err(BusError::RemoteError(_) | BusError::Timeout) => continue,
                 Err(error) => return Err(error),
             };
 
@@ -419,7 +494,7 @@ impl<'a> Discovery<'a> {
                 match self.name_owner_at(&destination, &name).await {
                     Ok(Some(name_owner)) if name_owner == owner => return Ok(Some(name)),
                     Ok(_) => {}
-                    Err(BusError::RemoteError(_)) => {}
+                    Err(BusError::RemoteError(_) | BusError::Timeout) => {}
                     Err(error) => return Err(error),
                 }
             }
@@ -433,7 +508,7 @@ impl<'a> Discovery<'a> {
         let values = self
             .bus
             .proxy_object(destination, DBUS_PATH)
-            .call_method(DBUS_INTERFACE, "ListNames", "", &[])
+            .call_method_with_timeout(DBUS_INTERFACE, "ListNames", "", &[], NAME_QUERY_TIMEOUT)
             .await?;
 
         match values.as_slice() {
@@ -462,11 +537,12 @@ impl<'a> Discovery<'a> {
         let result = self
             .bus
             .proxy_object(destination, DBUS_PATH)
-            .call_method(
+            .call_method_with_timeout(
                 DBUS_INTERFACE,
                 "GetNameOwner",
                 "s",
                 &[Value::String(name.to_owned())],
+                NAME_QUERY_TIMEOUT,
             )
             .await;
 
@@ -475,7 +551,7 @@ impl<'a> Discovery<'a> {
                 [Value::String(owner)] => Ok(Some(owner.clone())),
                 _ => Ok(None),
             },
-            Err(BusError::RemoteError(_)) => Ok(None),
+            Err(BusError::RemoteError(_) | BusError::Timeout) => Ok(None),
             Err(error) => Err(error),
         }
     }

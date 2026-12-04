@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use allplay::types::{MediaItem, PlayState, VolumeRange, ZoneInfo};
+use allplay_client_base::types::{MediaItem, PlayState, VolumeRange, ZoneInfo};
 
 use crate::{HandlerResult, ServiceError};
 

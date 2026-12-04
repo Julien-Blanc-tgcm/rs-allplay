@@ -13,7 +13,7 @@
 //! annonce uniques, puis délègue chaque message à l'objet compétent.
 
 use alljoyn::{BusAttachment, BusError, ServiceRegistration};
-use allplay::constants::{
+use allplay_client_base::constants::{
     BLUETOOTH_CONTROL_INTERFACE, FIRMWARE_INTERFACE, FIRMWARE_PATH, MCU_SYSTEM_INTERFACE,
     MCU_SYSTEM_PATH, MCU_SYSTEM_PORT,
 };

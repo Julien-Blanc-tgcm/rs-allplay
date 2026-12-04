@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-allplay.workspace = true
+allplay-client-base.workspace = true
 tokio = { version = "1", features = ["macros"] }
 
 [dev-dependencies]

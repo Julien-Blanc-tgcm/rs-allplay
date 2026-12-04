@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSL-1.0
 //! Gestion de haut niveau des zones AllPlay à partir de la découverte AllJoyn.
 //!
-//! Le crate [`allplay`] fournit les clients typés des interfaces exposées par
+//! Le crate [`allplay_client_base`] fournit les clients typés des interfaces exposées par
 //! un device AllPlay. `allplay-media` les combine pour reconstruire le
 //! découpage en zones d'un réseau multi-room :
 //!
@@ -67,7 +67,7 @@
 //!
 //! # Réutilisation
 //!
-//! Le crate réexporte [`allplay`] et [`alljoyn`] pour éviter aux applications de
+//! Le crate réexporte [`allplay_client_base`] et [`alljoyn`] pour éviter aux applications de
 //! déclarer les mêmes dépendances. Les clients média sont également réexportés
 //! pour être obtenus directement depuis un [`Player`] :
 //!
@@ -81,9 +81,9 @@
 //! # }
 //! ```
 
-pub use allplay;
-pub use allplay::alljoyn;
-pub use allplay::{McuClient, MediaPlayerClient, VolumeClient, ZoneManagerClient};
+pub use allplay_client_base;
+pub use allplay_client_base::alljoyn;
+pub use allplay_client_base::{McuClient, MediaPlayerClient, VolumeClient, ZoneManagerClient};
 
 mod discovery;
 mod player;

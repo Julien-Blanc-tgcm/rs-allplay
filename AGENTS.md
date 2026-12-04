@@ -21,14 +21,14 @@ les XML d'introspection réels et sur les sources ou traces disponibles.
 ```
 .
 ├── crates/
-│   └── allplay/       # implémentation AllPlay (bibliothèque)
+│   └── allplay-client-base/ # implémentation AllPlay (bibliothèque)
 ├── introspection/     # XML d'introspection relevés sur un device AllPlay réel
 ├── Cargo.toml         # workspace Rust
 └── LICENSE            # BSL-1.0
 ```
 
-- `crates/allplay/` : briques propres à AllPlay. Le crate réexporte `alljoyn`
-  (`allplay::alljoyn`). Les futurs crates vont dans `crates/` et doivent être
+- `crates/allplay-client-base/` : briques propres à AllPlay. Le crate réexporte `alljoyn`
+  (`allplay_client_base::alljoyn`). Les futurs crates vont dans `crates/` et doivent être
   ajoutés à `members` dans le `Cargo.toml` du workspace.
 - `introspection/` : relevés XML de référence, un fichier par objet AllJoyn,
   organisés par endpoint (`port-1000/`, `port-1/`). Voir

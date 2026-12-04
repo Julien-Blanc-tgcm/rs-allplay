@@ -3,9 +3,9 @@
 
 use std::fmt;
 
-use allplay::alljoyn::{BusAttachment, SignatureType};
-use allplay::types::ZoneInfo;
-use allplay::{McuClient, MediaPlayerClient, VolumeClient, ZoneManagerClient};
+use allplay_client_base::alljoyn::{BusAttachment, SignatureType};
+use allplay_client_base::types::ZoneInfo;
+use allplay_client_base::{McuClient, MediaPlayerClient, VolumeClient, ZoneManagerClient};
 
 /// Préfixe des noms de service bien connus des lecteurs AllPlay.
 ///
@@ -187,7 +187,7 @@ impl Player {
 
 #[cfg(test)]
 mod tests {
-    use allplay::alljoyn::AllJoynVariant;
+    use allplay_client_base::alljoyn::AllJoynVariant;
 
     use super::*;
 

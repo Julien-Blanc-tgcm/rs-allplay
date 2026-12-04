@@ -2,7 +2,7 @@
 //! Objet AllJoyn `/net/allplay/Firmware`.
 
 use alljoyn::{alljoyn_service, alljoyn_service_impl, BusAttachment, BusError};
-use allplay::types::FirmwareUpdateStatus;
+use allplay_client_base::types::FirmwareUpdateStatus;
 
 use crate::system::FirmwareHandler;
 

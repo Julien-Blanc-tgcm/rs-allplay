@@ -213,7 +213,7 @@
 //!   hôte, qui utilise `BusAttachment` et la boucle illustrée ci-dessus.
 
 pub use alljoyn;
-pub use allplay;
+pub use allplay_client_base;
 
 pub mod error;
 pub mod media_player;

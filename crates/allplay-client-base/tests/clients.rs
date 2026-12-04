@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: BSL-1.0
 //! Vérifie le câblage des clients avec les objets des XML d'introspection.
 
-use allplay::alljoyn::BusAttachment;
-use allplay::constants::{FIRMWARE_PATH, MCU_SYSTEM_PATH, MEDIA_PLAYER_PATH, MEDIA_PLAYER_SERVICE};
-use allplay::{
+use allplay_client_base::alljoyn::BusAttachment;
+use allplay_client_base::constants::{
+    FIRMWARE_PATH, MCU_SYSTEM_PATH, MEDIA_PLAYER_PATH, MEDIA_PLAYER_SERVICE,
+};
+use allplay_client_base::{
     BluetoothControlClient, FirmwareClient, McuClient, McuSystemClient, MediaPlayerClient,
     VolumeClient, ZoneManagerClient,
 };

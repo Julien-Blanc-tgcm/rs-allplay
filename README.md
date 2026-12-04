@@ -20,9 +20,9 @@ l'implémentation AllJoyn.
 ```
 .
 ├── crates/
-│   ├── allplay/        # briques du protocole AllPlay (clients typés)
-│   ├── allplay-media/  # zones et lecteurs reconstruits par découverte
-│   └── allplay-server/ # serveur AllPlay basé sur les macros de service AllJoyn
+│   ├── allplay-client-base/  # briques du protocole AllPlay (clients typés)
+│   ├── allplay-media/        # zones et lecteurs reconstruits par découverte
+│   └── allplay-server/       # serveur AllPlay basé sur les macros de service AllJoyn
 ├── introspection/     # XML d'introspection relevés sur un device AllPlay réel
 ├── Cargo.toml         # workspace
 └── LICENSE            # BSL-1.0
@@ -41,11 +41,11 @@ cargo test
 
 ```toml
 [dependencies]
-allplay = { path = "chemin/vers/rs-allplay/crates/allplay" }
+allplay-client-base = { path = "chemin/vers/rs-allplay/crates/allplay-client-base" }
 ```
 
 Le crate réexporte `alljoyn`, le transport reste donc accessible via
-`allplay::alljoyn`.
+`allplay_client_base::alljoyn`.
 
 ## Clients AllPlay
 
@@ -71,8 +71,8 @@ qu'une destination par défaut, il faut donc en pratique utiliser
 `join_session` :
 
 ```rust,ignore
-use allplay::alljoyn::BusAttachment;
-use allplay::{constants::MEDIA_PLAYER_PORT, MediaPlayerClient, VolumeClient};
+use allplay_client_base::alljoyn::BusAttachment;
+use allplay_client_base::{constants::MEDIA_PLAYER_PORT, MediaPlayerClient, VolumeClient};
 
 let bus = BusAttachment::new();
 bus.connect_tcp("127.0.0.1:9955").await?;
@@ -98,7 +98,7 @@ println!("état : {}", state.state);
 ```
 
 Les structures AllJoyn composées (`MediaItem`, `PlayState`, `ZoneInfo`,
-`BatteryState`, `NetworkInfo`, ...) sont dans `allplay::types` et sont
+`BatteryState`, `NetworkInfo`, ...) sont dans `allplay_client_base::types` et sont
 réexportées à la racine du crate.
 
 ## Zones et lecteurs AllPlay
@@ -272,7 +272,7 @@ vide aux méthodes `NoReply`.
 
 ## État du projet
 
-Le crate `allplay` fournit les clients des interfaces exposées par un device
+Le crate `allplay-client-base` fournit les clients des interfaces exposées par un device
 AllPlay réel, conformément aux XML de `introspection/`. Les interfaces AllJoyn
 standard (`org.alljoyn.About`, `org.alljoyn.Config`, `org.alljoyn.Onboarding`,
 `org.alljoyn.Icon`) ne sont pas encore couvertes.

@@ -52,7 +52,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "allplay"
+name = "allplay-client-base"
 version = "0.1.0"
 dependencies = [
  "alljoyn",
@@ -62,7 +62,7 @@ dependencies = [
 name = "allplay-media"
 version = "0.1.0"
 dependencies = [
- "allplay",
+ "allplay-client-base",
  "allplay-server",
  "tokio",
 ]
@@ -72,7 +72,7 @@ name = "allplay-server"
 version = "0.1.0"
 dependencies = [
  "alljoyn",
- "allplay",
+ "allplay-client-base",
  "tokio",
  "uuid",
 ]

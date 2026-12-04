@@ -15,7 +15,7 @@
 //! # Exemple
 //!
 //! ```
-//! use allplay::alljoyn::BusAttachment;
+//! use allplay_client_base::alljoyn::BusAttachment;
 //!
 //! let bus = BusAttachment::new();
 //! assert_eq!(bus.unique_name(), None);

@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use alljoyn::{alljoyn_service, alljoyn_service_impl, BusAttachment, BusError};
-use allplay::types::{MediaItem, PlayState, VolumeRange, ZoneInfo};
+use allplay_client_base::types::{MediaItem, PlayState, VolumeRange, ZoneInfo};
 
 use crate::media_player::{McuHandler, MediaPlayerHandler, VolumeHandler, ZoneManagerHandler};
 

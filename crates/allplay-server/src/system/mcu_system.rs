@@ -6,7 +6,7 @@
 //! regroupées dans une seule structure annotée par la macro de service.
 
 use alljoyn::{alljoyn_service, alljoyn_service_impl, BusAttachment, BusError};
-use allplay::types::{BatteryState, BluetoothState, NetworkInfo, NetworkInfoEntry};
+use allplay_client_base::types::{BatteryState, BluetoothState, NetworkInfo, NetworkInfoEntry};
 
 use crate::system::{BluetoothControlHandler, McuSystemHandler};
 

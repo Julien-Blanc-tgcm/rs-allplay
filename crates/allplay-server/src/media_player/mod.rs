@@ -12,7 +12,7 @@
 //! répartition des messages.
 
 use alljoyn::{BusAttachment, BusError, ServiceRegistration};
-use allplay::constants::{
+use allplay_client_base::constants::{
     MCU_INTERFACE, MEDIA_PLAYER_INTERFACE, MEDIA_PLAYER_PATH, MEDIA_PLAYER_PORT,
     MEDIA_PLAYER_SERVICE, VOLUME_INTERFACE, ZONE_MANAGER_INTERFACE,
 };

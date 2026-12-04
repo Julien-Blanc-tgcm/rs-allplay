@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 alljoyn.workspace = true
-allplay.workspace = true
+allplay-client-base.workspace = true
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

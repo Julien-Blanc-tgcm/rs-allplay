@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSL-1.0
 //! Traits de logique applicative de l'endpoint système.
 
-use allplay::types::{
+use allplay_client_base::types::{
     BatteryState, BluetoothState, FirmwareUpdateStatus, NetworkInfo, NetworkInfoEntry,
 };
 

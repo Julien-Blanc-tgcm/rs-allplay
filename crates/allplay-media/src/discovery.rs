@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use allplay::alljoyn::{
+use allplay_client_base::alljoyn::{
     AboutAnnouncement, BusAttachment, BusError, DiscoveryEvent, FindAdvertisedNameReply, Value,
 };
-use allplay::constants::{
+use allplay_client_base::constants::{
     MEDIA_PLAYER_INTERFACE, MEDIA_PLAYER_PATH, MEDIA_PLAYER_PORT, MEDIA_PLAYER_SERVICE,
 };
-use allplay::{MediaPlayerClient, ZoneInfo};
+use allplay_client_base::{MediaPlayerClient, ZoneInfo};
 
 use crate::{Player, PlayerId, PlayerInfo, PlayerZone, Zones};
 
@@ -607,7 +607,7 @@ async fn get_player_info(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use allplay::alljoyn::AboutObjectDescription;
+    use allplay_client_base::alljoyn::AboutObjectDescription;
 
     fn announcement(sender: &str, interface: &str) -> AboutAnnouncement {
         AboutAnnouncement {

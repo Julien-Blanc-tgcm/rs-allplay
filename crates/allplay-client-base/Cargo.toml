@@ -1,5 +1,5 @@
 [package]
-name = "allplay"
+name = "allplay-client-base"
 description.workspace = true
 version.workspace = true
 edition.workspace = true

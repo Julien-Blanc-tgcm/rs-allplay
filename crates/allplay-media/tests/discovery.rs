@@ -4,12 +4,12 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use allplay::alljoyn::{
+use allplay_client_base::alljoyn::{
     AboutAnnouncementReceiver, AllJoynVariant, BusAttachment, DiscoveryEvent, DiscoveryReceiver,
     FindAdvertisedNameReply, Router, SessionPortEvent,
 };
-use allplay::constants::MEDIA_PLAYER_SERVICE;
-use allplay::types::ZoneInfo;
+use allplay_client_base::constants::MEDIA_PLAYER_SERVICE;
+use allplay_client_base::types::ZoneInfo;
 use allplay_media::{Discovery, Zones};
 use allplay_server::{
     HandlerResult, McuHandler, MediaPlayerHandler, MediaPlayerService, VolumeHandler,

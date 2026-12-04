@@ -1,5 +1,9 @@
 [workspace]
-members = ["crates/allplay", "crates/allplay-server"]
+members = [
+    "crates/allplay",
+    "crates/allplay-media",
+    "crates/allplay-server",
+]
 resolver = "2"
 
 [workspace.package]

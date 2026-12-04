@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: BSL-1.0
+//! Découverte AllJoyn et construction incrémentale des zones.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use allplay::alljoyn::{
+    AboutAnnouncement, BusAttachment, BusError, DiscoveryEvent, FindAdvertisedNameReply, Value,
+};
+use allplay::constants::{MEDIA_PLAYER_INTERFACE, MEDIA_PLAYER_PATH, MEDIA_PLAYER_SERVICE};
+use allplay::{MediaPlayerClient, ZoneInfo};
+
+use crate::{Player, PlayerId, PlayerInfo, PlayerZone, Zones};
+
+const DBUS_SERVICE: &str = "org.freedesktop.DBus";
+const DBUS_PATH: &str = "/org/freedesktop/DBus";
+const DBUS_INTERFACE: &str = "org.freedesktop.DBus";
+
+/// Erreur remontée pendant la découverte ou l'interrogation d'un lecteur.
+#[derive(Debug)]
+pub enum DiscoveryError {
+    /// Erreur de transport, de session ou d'appel AllJoyn.
+    Bus(BusError),
+    /// La structure `ZoneInfo` d'un lecteur est inexploitable.
+    InvalidZoneInfo(String),
+    /// Le routeur a refusé de démarrer la découverte.
+    DiscoveryRefused(FindAdvertisedNameReply),
+}
+
+impl fmt::Display for DiscoveryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bus(error) => write!(f, "erreur AllJoyn : {error}"),
+            Self::InvalidZoneInfo(error) => {
+                write!(f, "informations de zone inexploitables : {error}")
+            }
+            Self::DiscoveryRefused(reply) => {
+                write!(f, "le routeur a refusé la découverte : {reply:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DiscoveryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Bus(error) => Some(error),
+            Self::InvalidZoneInfo(_) | Self::DiscoveryRefused(_) => None,
+        }
+    }
+}
+
+impl From<BusError> for DiscoveryError {
+    fn from(error: BusError) -> Self {
+        Self::Bus(error)
+    }
+}
+
+/// Découverte des lecteurs AllPlay et des zones qu'ils composent.
+///
+/// Le répertoire [`Zones`] est mis à jour au fil des événements :
+///
+/// 1. un nom de service annoncé est relié à son propriétaire unique avec
+///    `GetNameOwner` ;
+/// 2. l'annonce `About` correspondante est reconnue par son `sender` ;
+/// 3. une session est ouverte et `GetPlayerInfo` fournit la zone du lecteur ;
+/// 4. le lecteur est inséré dans [`Zones`], ce qui crée sa zone s'il en est le
+///    maître ou le rattache à une zone existante s'il est esclave.
+///
+/// Une annonce reçue avant l'événement de découverte de son propriétaire est
+/// conservée en attente puis traitée dès que la correspondance est connue.
+///
+/// # Exemple
+///
+/// ```no_run
+/// use allplay_media::alljoyn::BusAttachment;
+/// use allplay_media::Discovery;
+///
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let bus = BusAttachment::new();
+/// bus.connect_tcp("127.0.0.1:9955").await?;
+///
+/// let mut discovery = Discovery::new(&bus);
+/// discovery
+///     .run(|zones| {
+///         for zone in zones.zones() {
+///             println!(
+///                 "zone {} : {} ({} esclave(s))",
+///                 zone.zone_id(),
+///                 zone.lead().id.device_id(),
+///                 zone.slaves().len()
+///             );
+///         }
+///     })
+///     .await?;
+/// # Ok(())
+/// # }
+/// ```
+pub struct Discovery<'a> {
+    bus: &'a BusAttachment,
+    zones: Zones,
+    names: BTreeMap<String, String>,
+    pending: Vec<AboutAnnouncement>,
+}
+
+impl<'a> Discovery<'a> {
+    /// Crée une découverte vide sur `bus`.
+    pub fn new(bus: &'a BusAttachment) -> Self {
+        Self {
+            bus,
+            zones: Zones::new(),
+            names: BTreeMap::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// Renvoie le répertoire de zones courant.
+    pub fn zones(&self) -> &Zones {
+        &self.zones
+    }
+
+    /// Consomme la découverte et renvoie son répertoire de zones.
+    pub fn into_zones(self) -> Zones {
+        self.zones
+    }
+
+    /// Enregistre une annonce AllJoyn.
+    ///
+    /// Les annonces qui ne concernent pas l'objet média AllPlay sont ignorées.
+    /// Si le propriétaire du nom n'est pas encore connu, l'annonce est mise en
+    /// attente. Renvoie `true` si le répertoire de zones a changé.
+    pub async fn ingest_announcement(
+        &mut self,
+        announcement: AboutAnnouncement,
+    ) -> Result<bool, DiscoveryError> {
+        if !has_media_object(&announcement) {
+            return Ok(false);
+        }
+
+        if self.well_known_for_owner(&announcement.sender).is_none() {
+            self.pending.push(announcement);
+            return Ok(false);
+        }
+
+        self.process_announcement(announcement).await
+    }
+
+    /// Enregistre un nom de service annoncé et relie son propriétaire unique.
+    ///
+    /// Les annonces en attente dont le `sender` correspond au nouveau
+    /// propriétaire sont traitées immédiatement. Renvoie `true` si le
+    /// répertoire de zones a changé.
+    pub async fn ingest_advertised_name(&mut self, name: &str) -> Result<bool, DiscoveryError> {
+        if !is_media_service_name(name) {
+            return Ok(false);
+        }
+
+        let Some(owner) = self.name_owner(name).await? else {
+            return Ok(false);
+        };
+        if self.names.get(name) == Some(&owner) {
+            return Ok(false);
+        }
+
+        self.names.insert(name.to_owned(), owner);
+        self.flush_pending().await
+    }
+
+    /// Oublie un nom de service annoncé.
+    ///
+    /// Si c'était le dernier nom connu de son propriétaire, le lecteur associé
+    /// est retiré des zones et sa session est fermée. Renvoie `true` si le
+    /// répertoire de zones a changé.
+    pub async fn forget_advertised_name(&mut self, name: &str) -> Result<bool, DiscoveryError> {
+        let Some(owner) = self.names.remove(name) else {
+            return Ok(false);
+        };
+
+        self.pending
+            .retain(|announcement| announcement.sender != owner);
+
+        // Un même propriétaire peut annoncer plusieurs noms (par exemple un
+        // alias `.quiet`). Tant qu'un autre nom subsiste, le lecteur reste.
+        if self.names.values().any(|known| known == &owner) {
+            return Ok(false);
+        }
+
+        let Some(id) = self
+            .zones
+            .players()
+            .find(|player| player.unique_name == owner)
+            .map(|player| player.id.clone())
+        else {
+            return Ok(false);
+        };
+
+        let Some(player) = self.zones.remove(&id) else {
+            return Ok(false);
+        };
+        let _ = self.bus.leave_session(player.session_id).await;
+        Ok(true)
+    }
+
+    /// Lance la découverte jusqu'à annulation de la future.
+    ///
+    /// La fonction s'abonne aux annonces `About`, démarre `WhoImplements` et
+    /// `FindAdvertisedName` sur `net.allplay.MediaPlayer`, puis met à jour
+    /// `on_change` après chaque modification des zones. L'annulation se fait en
+    /// abandonnant la future (par exemple avec `tokio::select!`) ; les
+    /// abonnements AllJoyn sont alors arrêtés avec la connexion ou par un appel
+    /// explicite à `cancel_*`.
+    pub async fn run<F>(&mut self, mut on_change: F) -> Result<(), DiscoveryError>
+    where
+        F: FnMut(&Zones),
+    {
+        let mut announcements = self.bus.subscribe_about_announcements();
+        self.bus.who_implements().await?;
+
+        let (reply, mut discovery) = self.bus.find_advertised_name(MEDIA_PLAYER_SERVICE).await?;
+        if !matches!(
+            reply,
+            FindAdvertisedNameReply::Success | FindAdvertisedNameReply::AlreadyDiscovering
+        ) {
+            let _ = self.bus.cancel_who_implements().await;
+            return Err(DiscoveryError::DiscoveryRefused(reply));
+        }
+
+        let result: Result<(), DiscoveryError> = async {
+            loop {
+                tokio::select! {
+                    event = discovery.recv() => {
+                        match event? {
+                            DiscoveryEvent::FoundAdvertisedName { name, .. } => {
+                                if self.ingest_advertised_name(&name).await? {
+                                    on_change(&self.zones);
+                                }
+                            }
+                            DiscoveryEvent::LostAdvertisedName { name, .. } => {
+                                if self.forget_advertised_name(&name).await? {
+                                    on_change(&self.zones);
+                                }
+                            }
+                        }
+                    }
+                    announcement = announcements.recv() => {
+                        if self.ingest_announcement(announcement?).await? {
+                            on_change(&self.zones);
+                        }
+                    }
+                }
+            }
+        }
+        .await;
+
+        let _ = self
+            .bus
+            .cancel_find_advertised_name(MEDIA_PLAYER_SERVICE)
+            .await;
+        let _ = self.bus.cancel_who_implements().await;
+        result
+    }
+
+    /// Traite une annonce dont le propriétaire est déjà connu.
+    async fn process_announcement(
+        &mut self,
+        announcement: AboutAnnouncement,
+    ) -> Result<bool, DiscoveryError> {
+        let id = self
+            .well_known_for_owner(&announcement.sender)
+            .expect("le propriétaire a été vérifié avant l'appel");
+        let existing = self.zones.player(&id).cloned();
+
+        let same_session = existing.as_ref().is_some_and(|player| {
+            player.unique_name == announcement.sender
+                && player.session_port == announcement.session_port
+        });
+
+        if !same_session {
+            if let Some(player) = &existing {
+                let _ = self.bus.leave_session(player.session_id).await;
+            }
+        }
+
+        let (session_id, (display_name, capabilities, maximum_volume, zone_info)) = if same_session
+        {
+            let session_id = existing
+                .as_ref()
+                .expect("same_session implique un lecteur existant")
+                .session_id;
+            match get_player_info(self.bus, &announcement.sender, session_id).await {
+                Ok(info) => (session_id, info),
+                Err(_) => {
+                    // La session a peut-être expiré : on la remplace.
+                    let _ = self.bus.leave_session(session_id).await;
+                    self.join_and_fetch_info(&announcement.sender, announcement.session_port)
+                        .await?
+                }
+            }
+        } else {
+            self.join_and_fetch_info(&announcement.sender, announcement.session_port)
+                .await?
+        };
+
+        let zone = match PlayerZone::from_zone_info(&zone_info) {
+            Ok(zone) => zone,
+            Err(error) => {
+                if !same_session {
+                    let _ = self.bus.leave_session(session_id).await;
+                }
+                return Err(DiscoveryError::InvalidZoneInfo(error));
+            }
+        };
+
+        let player = Player {
+            id,
+            unique_name: announcement.sender,
+            session_port: announcement.session_port,
+            session_id,
+            info: PlayerInfo {
+                display_name,
+                capabilities,
+                maximum_volume,
+            },
+            zone,
+        };
+
+        let changed = existing.as_ref() != Some(&player);
+        self.zones.insert(player);
+        Ok(changed)
+    }
+
+    /// Ouvre une session puis interroge `GetPlayerInfo`.
+    ///
+    /// La session est refermée si l'appel échoue, pour ne pas laisser de
+    /// session inutilisée ouverte.
+    async fn join_and_fetch_info(
+        &self,
+        destination: &str,
+        session_port: u16,
+    ) -> Result<(u32, (String, Vec<String>, i32, ZoneInfo)), DiscoveryError> {
+        let session_id = self.bus.join_session(destination, session_port).await?;
+        match get_player_info(self.bus, destination, session_id).await {
+            Ok(info) => Ok((session_id, info)),
+            Err(error) => {
+                let _ = self.bus.leave_session(session_id).await;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Traite les annonces en attente dont le propriétaire est désormais connu.
+    async fn flush_pending(&mut self) -> Result<bool, DiscoveryError> {
+        let pending = std::mem::take(&mut self.pending);
+        let mut changed = false;
+
+        for announcement in pending {
+            if self.well_known_for_owner(&announcement.sender).is_none() {
+                self.pending.push(announcement);
+            } else if self.process_announcement(announcement).await? {
+                changed = true;
+            }
+        }
+
+        Ok(changed)
+    }
+
+    /// Renvoie le nom de service bien connu associé à un nom unique.
+    fn well_known_for_owner(&self, owner: &str) -> Option<PlayerId> {
+        self.names
+            .iter()
+            .find(|(_, known_owner)| known_owner.as_str() == owner)
+            .map(|(name, _)| PlayerId::new(name))
+    }
+
+    /// Résout le propriétaire unique d'un nom de service avec `GetNameOwner`.
+    async fn name_owner(&self, name: &str) -> Result<Option<String>, BusError> {
+        let result = self
+            .bus
+            .proxy_object(DBUS_SERVICE, DBUS_PATH)
+            .call_method(
+                DBUS_INTERFACE,
+                "GetNameOwner",
+                "s",
+                &[Value::String(name.to_owned())],
+            )
+            .await;
+
+        match result {
+            Ok(values) => match values.as_slice() {
+                [Value::String(owner)] => Ok(Some(owner.clone())),
+                _ => Ok(None),
+            },
+            Err(BusError::RemoteError(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Indique si un nom annoncé peut correspondre à un endpoint média AllPlay.
+fn is_media_service_name(name: &str) -> bool {
+    name.starts_with(MEDIA_PLAYER_SERVICE)
+        && name != MEDIA_PLAYER_SERVICE
+        && !name.ends_with(".quiet")
+}
+
+/// Indique si une annonce expose l'objet média AllPlay.
+fn has_media_object(announcement: &AboutAnnouncement) -> bool {
+    announcement.objects.iter().any(|object| {
+        object.path == MEDIA_PLAYER_PATH
+            && object
+                .interfaces
+                .iter()
+                .any(|interface| interface == MEDIA_PLAYER_INTERFACE)
+    })
+}
+
+/// Appelle `GetPlayerInfo` sur la session ouverte.
+async fn get_player_info(
+    bus: &BusAttachment,
+    destination: &str,
+    session_id: u32,
+) -> Result<(String, Vec<String>, i32, ZoneInfo), BusError> {
+    MediaPlayerClient::for_service(bus, destination)
+        .with_session_id(session_id)
+        .get_player_info()
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use allplay::alljoyn::AboutObjectDescription;
+
+    fn announcement(sender: &str, interface: &str) -> AboutAnnouncement {
+        AboutAnnouncement {
+            sender: sender.to_owned(),
+            version: 1,
+            session_port: 1,
+            objects: vec![AboutObjectDescription {
+                path: MEDIA_PLAYER_PATH.to_owned(),
+                interfaces: vec![interface.to_owned()],
+            }],
+        }
+    }
+
+    #[test]
+    fn media_service_names_are_filtered() {
+        assert!(is_media_service_name("net.allplay.MediaPlayer.iabcd"));
+        assert!(!is_media_service_name(MEDIA_PLAYER_SERVICE));
+        assert!(!is_media_service_name(
+            "net.allplay.MediaPlayer.iabcd.quiet"
+        ));
+        assert!(!is_media_service_name("org.example.Service"));
+    }
+
+    #[test]
+    fn only_the_media_object_is_recognised() {
+        assert!(has_media_object(&announcement(
+            ":1.1",
+            MEDIA_PLAYER_INTERFACE
+        )));
+        assert!(!has_media_object(&announcement(
+            ":1.1",
+            "org.example.Other"
+        )));
+    }
+}

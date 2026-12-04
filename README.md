@@ -21,6 +21,7 @@ l'implémentation AllJoyn.
 .
 ├── crates/
 │   ├── allplay/        # briques du protocole AllPlay (clients typés)
+│   ├── allplay-media/  # zones et lecteurs reconstruits par découverte
 │   └── allplay-server/ # serveur AllPlay basé sur les macros de service AllJoyn
 ├── introspection/     # XML d'introspection relevés sur un device AllPlay réel
 ├── Cargo.toml         # workspace
@@ -99,6 +100,56 @@ println!("état : {}", state.state);
 Les structures AllJoyn composées (`MediaItem`, `PlayState`, `ZoneInfo`,
 `BatteryState`, `NetworkInfo`, ...) sont dans `allplay::types` et sont
 réexportées à la racine du crate.
+
+## Zones et lecteurs AllPlay
+
+Le crate `allplay-media` s'appuie sur les clients ci-dessus pour reconstruire
+le découpage multi-room à partir de la découverte AllJoyn :
+
+- chaque `Player` est identifié par son nom de service bien connu
+  `net.allplay.MediaPlayer.i<deviceId>` ;
+- une `Zone` expose son lecteur maître et ses lecteurs esclaves ;
+- un lecteur dont le maître n'a pas encore été découvert reste dans la zone
+  spéciale `NoZone`, créée dès le départ ;
+- dès qu'un maître est découvert, ses esclaves quittent `NoZone` et rejoignent
+  sa zone.
+
+`Discovery` écoute les annonces `About`, relie chaque nom annoncé à son
+propriétaire unique avec `GetNameOwner`, ouvre une session vers le endpoint
+média et interroge `GetPlayerInfo`. Le répertoire `Zones` peut aussi être
+rempli manuellement, ce qui facilite les tests et les applications qui
+disposent déjà de leurs propres informations de découverte.
+
+```rust,ignore
+use allplay_media::alljoyn::BusAttachment;
+use allplay_media::Discovery;
+
+let bus = BusAttachment::new();
+bus.connect_tcp("127.0.0.1:9955").await?;
+
+let mut discovery = Discovery::new(&bus);
+discovery
+    .run(|zones| {
+        for zone in zones.zones() {
+            println!(
+                "zone {} : {} ({} esclave(s))",
+                zone.zone_id(),
+                zone.lead().id.device_id(),
+                zone.slaves().len()
+            );
+        }
+        for player in zones.no_zone().players() {
+            println!("orphelin : {}", player.id.device_id());
+        }
+    })
+    .await?;
+```
+
+Le rôle d'un lecteur est déduit du variant `leadPlayer` de `ZoneInfo` : une
+chaîne désigne le nom du maître, toute autre signature indique que le lecteur
+est lui-même maître. Cette sémantique est reconstituée depuis l'implémentation
+tierce [Tchaikovsky](https://github.com/dominicdesu/tchaikovsky) ; elle n'est
+pas documentée publiquement par Qualcomm.
 
 ## Serveur AllPlay
 

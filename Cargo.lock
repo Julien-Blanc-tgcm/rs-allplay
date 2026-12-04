@@ -59,6 +59,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "allplay-media"
+version = "0.1.0"
+dependencies = [
+ "allplay",
+ "allplay-server",
+ "tokio",
+]
+
+[[package]]
 name = "allplay-server"
 version = "0.1.0"
 dependencies = [

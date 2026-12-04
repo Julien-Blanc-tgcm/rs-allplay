@@ -193,9 +193,11 @@ async fn discovery_builds_a_zone_and_moves_orphans() {
         |zones| {
             zones.no_zone().is_empty()
                 && zones.zones().len() == 1
-                && zones.zones()[0].lead().id.as_str() == "net.allplay.MediaPlayer.iabcd"
+                && zones.zones()[0].lead().id.as_str() == "abcd"
+                && zones.zones()[0].lead().service_name == "net.allplay.MediaPlayer.iabcd"
                 && zones.zones()[0].slaves().len() == 1
-                && zones.zones()[0].slaves()[0].id.as_str() == "net.allplay.MediaPlayer.iefgh"
+                && zones.zones()[0].slaves()[0].id.as_str() == "efgh"
+                && zones.zones()[0].slaves()[0].service_name == "net.allplay.MediaPlayer.iefgh"
         },
     )
     .await;

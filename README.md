@@ -106,8 +106,8 @@ réexportées à la racine du crate.
 Le crate `allplay-media` s'appuie sur les clients ci-dessus pour reconstruire
 le découpage multi-room à partir de la découverte AllJoyn :
 
-- chaque `Player` est identifié par son nom de service bien connu
-  `net.allplay.MediaPlayer.i<deviceId>` ;
+- chaque `Player` est identifié par son `deviceId`, extrait de son nom de
+  service bien connu `net.allplay.MediaPlayer.i<deviceId>` ;
 - une `Zone` expose son lecteur maître et ses lecteurs esclaves ;
 - un lecteur dont le maître n'a pas encore été découvert reste dans la zone
   spéciale `NoZone`, créée dès le départ ;
@@ -132,10 +132,12 @@ infinie empêcherait de traiter les noms qu'il annonce. Le répertoire `Zones`
 peut aussi être rempli manuellement, ce qui facilite les tests et les
 applications qui disposent déjà de leurs propres informations de découverte.
 
-Le nom bien connu d'un lecteur reste identique d'un redémarrage du device à
-l'autre (y compris son éventuel suffixe d'instance) ; seul le nom unique change
-à chaque connexion. `PlayerId` s'appuie donc sur ce nom pour identifier un
-lecteur, et `PlayerId::device_id` en extrait la partie stable `i<deviceId>`.
+Le `deviceId` d'un lecteur (la partie `<deviceId>` du nom de service
+`net.allplay.MediaPlayer.i<deviceId>`) identifie durablement le device. En
+revanche, le suffixe d'instance du nom bien connu et le `zoneId` rapporté par
+`GetPlayerInfo` peuvent changer au redémarrage. `PlayerId` ne conserve donc que
+le `deviceId` pour identifier un lecteur ; le nom complet reste disponible dans
+`Player::service_name` et le nom unique de session dans `Player::unique_name`.
 
 L'exemple `discover_zones` affiche l'arborescence des zones après cinq
 secondes de découverte :

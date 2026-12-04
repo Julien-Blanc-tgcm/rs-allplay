@@ -5,8 +5,8 @@
 //! un device AllPlay. `allplay-media` les combine pour reconstruire le
 //! découpage en zones d'un réseau multi-room :
 //!
-//! * chaque lecteur est identifié par son nom de service bien connu
-//!   `net.allplay.MediaPlayer.i<deviceId>` ;
+//! * chaque lecteur est identifié par son `deviceId`, extrait de son nom de
+//!   service bien connu `net.allplay.MediaPlayer.i<deviceId>` ;
 //! * un lecteur qui est maître de sa zone crée une [`Zone`] ;
 //! * un lecteur esclave est rattaché à la zone de son maître si celui-ci a déjà
 //!   été découvert, sinon il reste dans la zone spéciale [`NoZone`] ;
@@ -24,6 +24,7 @@
 //!
 //! let lead = Player {
 //!     id: PlayerId::new("net.allplay.MediaPlayer.iabcd"),
+//!     service_name: "net.allplay.MediaPlayer.iabcd".to_owned(),
 //!     unique_name: ":1.1".to_owned(),
 //!     session_port: 1,
 //!     session_id: 1,
@@ -41,6 +42,7 @@
 //!
 //! let slave = Player {
 //!     id: PlayerId::new("net.allplay.MediaPlayer.iefgh"),
+//!     service_name: "net.allplay.MediaPlayer.iefgh".to_owned(),
 //!     unique_name: ":1.2".to_owned(),
 //!     session_port: 1,
 //!     session_id: 2,

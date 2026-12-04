@@ -90,6 +90,7 @@ impl NoZone {
 /// fn player(id: &str, lead: Option<&str>) -> Player {
 ///     Player {
 ///         id: PlayerId::new(id),
+///         service_name: id.to_owned(),
 ///         unique_name: format!(":{id}"),
 ///         session_port: 1,
 ///         session_id: 1,
@@ -111,8 +112,12 @@ impl NoZone {
 /// zones.insert(player("net.allplay.MediaPlayer.islave", Some("net.allplay.MediaPlayer.ilead")));
 ///
 /// assert_eq!(zones.zones().len(), 1);
-/// assert_eq!(zones.zones()[0].lead().id.as_str(), "net.allplay.MediaPlayer.ilead");
-/// assert_eq!(zones.zones()[0].slaves()[0].id.as_str(), "net.allplay.MediaPlayer.islave");
+/// assert_eq!(zones.zones()[0].lead().id.as_str(), "lead");
+/// assert_eq!(
+///     zones.zones()[0].lead().service_name,
+///     "net.allplay.MediaPlayer.ilead"
+/// );
+/// assert_eq!(zones.zones()[0].slaves()[0].id.as_str(), "slave");
 /// assert!(zones.no_zone().is_empty());
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -228,6 +233,7 @@ mod tests {
     fn player(id: &str, lead: Option<&str>) -> Player {
         Player {
             id: PlayerId::new(id),
+            service_name: id.to_owned(),
             unique_name: format!(":{id}"),
             session_port: 1,
             session_id: 1,
@@ -353,6 +359,21 @@ mod tests {
             ids(zones.zone(&PlayerId::new("lead-2")).unwrap().slaves()),
             ["slave"]
         );
+    }
+
+    #[test]
+    fn a_changed_instance_suffix_does_not_split_a_zone() {
+        let mut zones = Zones::new();
+        zones.insert(player("net.allplay.MediaPlayer.ilead", None));
+        zones.insert(player(
+            "net.allplay.MediaPlayer.islave.rJbu4-1XG",
+            Some("net.allplay.MediaPlayer.ilead.rLX4G7Uzl"),
+        ));
+
+        assert!(zones.no_zone().is_empty());
+        assert_eq!(zones.zones().len(), 1);
+        assert_eq!(zones.zones()[0].lead().id.as_str(), "lead");
+        assert_eq!(ids(zones.zones()[0].slaves()), ["slave"]);
     }
 
     #[test]

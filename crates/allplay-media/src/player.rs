@@ -10,46 +10,56 @@ use allplay_client_base::{McuClient, MediaPlayerClient, VolumeClient, ZoneManage
 /// Préfixe des noms de service bien connus des lecteurs AllPlay.
 ///
 /// Un lecteur est identifié par `net.allplay.MediaPlayer.i<deviceId>`. Les
-/// devices Qualcomm complètent souvent ce nom par un suffixe propre au device
-/// (par exemple `net.allplay.MediaPlayer.i<deviceId>.rLX4G7Uzl`). C'est ce nom
-/// complet que `GetPlayerInfo` place dans le champ `leadPlayer` d'une zone, et
-/// c'est aussi celui qu'attend `ZoneManager.CreateZone` pour la liste des
-/// esclaves.
+/// devices Qualcomm complètent souvent ce nom par un suffixe d'instance
+/// (par exemple `net.allplay.MediaPlayer.i<deviceId>.rLX4G7Uzl`). Ce suffixe
+/// n'est pas stable : il peut être régénéré au redémarrage du device. Seul le
+/// `deviceId` identifie durablement un lecteur. C'est le nom complet que
+/// `GetPlayerInfo` place dans le champ `leadPlayer` d'une zone, et celui
+/// qu'attend `ZoneManager.CreateZone` pour la liste des esclaves.
 pub const PLAYER_NAME_PREFIX: &str = "net.allplay.MediaPlayer.i";
 
-/// Identité AllJoyn d'un lecteur.
+/// Identité stable d'un lecteur : son identifiant de device.
 ///
-/// L'identité retenue est le nom de service bien connu du endpoint média
-/// (`net.allplay.MediaPlayer.i<deviceId>` et son éventuel suffixe). Elle reste
-/// identique d'une connexion à l'autre et d'un redémarrage du device à l'autre
-/// (vérifié sur un device réel), contrairement au nom unique (`:1.42`) qui
-/// change à chaque connexion au routeur.
+/// Le nom de service bien connu complet (`net.allplay.MediaPlayer.i<deviceId>`
+/// et son éventuel suffixe d'instance) sert à joindre le lecteur, mais il n'est
+/// pas stable : le suffixe d'instance et le `zoneId` peuvent changer au
+/// redémarrage. `PlayerId` ne conserve donc que la partie stable, le
+/// `deviceId`. Le nom complet reste disponible dans [`Player::service_name`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlayerId(String);
 
 impl PlayerId {
-    /// Crée une identité à partir d'un nom de service complet.
+    /// Crée une identité à partir d'un nom de service bien connu.
+    ///
+    /// Extrait le `deviceId` des noms `net.allplay.MediaPlayer.i…`. Un nom qui
+    /// ne suit pas ce format est conservé tel quel.
     pub fn new(name: impl Into<String>) -> Self {
-        Self(name.into())
+        let name = name.into();
+        Self(device_id_of(&name).to_owned())
     }
 
-    /// Renvoie le nom de service complet.
+    /// Renvoie l'identifiant stable du device.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// Renvoie l'identifiant du device, sans le préfixe AllPlay ni le suffixe
-    /// d'instance ajouté par certains devices.
+    /// Renvoie l'identifiant stable du device.
     ///
-    /// Par exemple, `net.allplay.MediaPlayer.i<deviceId>.rLX4G7Uzl` donne
-    /// `<deviceId>`. Si le nom ne commence pas par [`PLAYER_NAME_PREFIX`], le
-    /// nom complet est renvoyé tel quel.
+    /// Alias de [`Self::as_str`] qui rappelle la partie du nom dont il s'agit.
     pub fn device_id(&self) -> &str {
-        let Some(rest) = self.0.strip_prefix(PLAYER_NAME_PREFIX) else {
-            return self.0.as_str();
-        };
-        rest.rsplit_once('.').map(|(id, _)| id).unwrap_or(rest)
+        &self.0
     }
+}
+
+/// Extrait la partie stable d'un nom de service AllPlay.
+///
+/// `net.allplay.MediaPlayer.i<deviceId>.rLX4G7Uzl` donne `<deviceId>`. Un nom
+/// sans préfixe AllPlay est renvoyé tel quel.
+fn device_id_of(name: &str) -> &str {
+    let Some(rest) = name.strip_prefix(PLAYER_NAME_PREFIX) else {
+        return name;
+    };
+    rest.rsplit_once('.').map(|(id, _)| id).unwrap_or(rest)
 }
 
 impl fmt::Display for PlayerId {
@@ -94,7 +104,7 @@ pub struct PlayerZone {
     pub zone_id: String,
     /// Horodatage de la zone.
     pub timestamp: i32,
-    /// Nom du lecteur maître de la zone.
+    /// Identité stable (le `deviceId`) du lecteur maître de la zone.
     ///
     /// `None` signifie que le lecteur est lui-même le maître. Le protocole
     /// transporte cette information dans un variant `(siv)` : une chaîne
@@ -133,8 +143,15 @@ impl PlayerZone {
 /// Un lecteur AllPlay découvert sur le bus.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Player {
-    /// Nom de service bien connu du endpoint média.
+    /// Identité stable du lecteur (son `deviceId`).
     pub id: PlayerId,
+    /// Nom de service bien connu complet du endpoint média.
+    ///
+    /// C'est le nom que `GetPlayerInfo` transmet dans le champ `leadPlayer`
+    /// d'une zone et celui qu'attend `ZoneManager.CreateZone` pour les
+    /// esclaves. Son suffixe d'instance pouvant changer, il ne doit pas servir
+    /// d'identité mais seulement d'adresse.
+    pub service_name: String,
     /// Nom AllJoyn utilisé comme destination pour ce lecteur.
     ///
     /// Il s'agit du nom unique relayé quand le routeur permet de le relier au
@@ -223,7 +240,7 @@ mod tests {
     fn player_id_exposes_the_device_id() {
         let id = PlayerId::new("net.allplay.MediaPlayer.iabcd");
 
-        assert_eq!(id.as_str(), "net.allplay.MediaPlayer.iabcd");
+        assert_eq!(id.as_str(), "abcd");
         assert_eq!(id.device_id(), "abcd");
     }
 
@@ -231,7 +248,15 @@ mod tests {
     fn player_id_hides_the_instance_suffix() {
         let id = PlayerId::new("net.allplay.MediaPlayer.iabcd.rLX4G7Uzl");
 
-        assert_eq!(id.device_id(), "abcd");
+        assert_eq!(id.as_str(), "abcd");
+    }
+
+    #[test]
+    fn instance_suffixes_share_the_same_identity() {
+        let first = PlayerId::new("net.allplay.MediaPlayer.iabcd.rLX4G7Uzl");
+        let second = PlayerId::new("net.allplay.MediaPlayer.iabcd.rjstWzR9N");
+
+        assert_eq!(first, second);
     }
 
     #[test]

@@ -105,7 +105,7 @@ fn print_zones(zones: &Zones) {
 fn print_service_names(zones: &Zones) {
     println!("\nNoms de service AllJoyn observés :");
     for player in zones.players() {
-        println!("  {} : {}", player.info.display_name, player.id.as_str());
+        println!("  {} : {}", player.info.display_name, player.service_name);
         println!("      destination de session : {}", player.unique_name);
     }
 }

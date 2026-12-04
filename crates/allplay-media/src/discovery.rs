@@ -89,9 +89,10 @@ impl From<BusError> for DiscoveryError {
 /// par `ListNames`. Une annonce dont le nom n'a pas encore pu être résolu est
 /// conservée en attente jusqu'à la prochaine annonce du même lecteur.
 ///
-/// Ce nom bien connu reste identique d'un redémarrage du device à l'autre
-/// (vérifié sur un device réel) : il sert donc d'identité stable de lecteur,
-/// contrairement au nom unique relayé par le routeur.
+/// Ce nom bien connu sert à joindre le lecteur, mais seul son `deviceId` est
+/// stable : le suffixe d'instance et le `zoneId` peuvent changer au
+/// redémarrage. [`PlayerId`] ne conserve donc que le `deviceId`, tandis que le
+/// nom complet reste disponible dans [`Player::service_name`].
 ///
 /// Les appels de résolution sont bornés à deux secondes : le routeur de
 /// référence ne répond pas aux appels adressés au démon d'un routeur distant,
@@ -172,7 +173,10 @@ impl<'a> Discovery<'a> {
             return Ok(false);
         }
 
-        if self.well_known_for_owner(&announcement.sender).is_some() {
+        if self
+            .well_known_name_for_owner(&announcement.sender)
+            .is_some()
+        {
             return self.process_announcement(announcement).await;
         }
 
@@ -230,7 +234,7 @@ impl<'a> Discovery<'a> {
         // restent utilisées et le nom ne sert qu'à établir la correspondance.
         if owner.is_none() {
             changed |= self
-                .refresh_player(id, name.to_owned(), MEDIA_PLAYER_PORT)
+                .refresh_player(id, name.to_owned(), name.to_owned(), MEDIA_PLAYER_PORT)
                 .await?;
             self.advertised_names = true;
         }
@@ -246,7 +250,16 @@ impl<'a> Discovery<'a> {
     /// Renvoie `true` si le répertoire de zones a changé.
     pub async fn forget_advertised_name(&mut self, name: &str) -> Result<bool, DiscoveryError> {
         let Some(owner) = self.names.remove(name) else {
-            let Some(player) = self.zones.remove(&PlayerId::new(name)) else {
+            let id = PlayerId::new(name);
+            let Some(player) = self.zones.player(&id) else {
+                return Ok(false);
+            };
+            // Un nom perdu peut être une ancienne instance déjà remplacée par
+            // un nouveau suffixe du même device : ne pas retirer le lecteur.
+            if player.service_name != name && player.unique_name != name {
+                return Ok(false);
+            }
+            let Some(player) = self.zones.remove(&id) else {
                 return Ok(false);
             };
             let _ = self.bus.leave_session(player.session_id).await;
@@ -351,20 +364,28 @@ impl<'a> Discovery<'a> {
         &mut self,
         announcement: AboutAnnouncement,
     ) -> Result<bool, DiscoveryError> {
-        let id = self
-            .well_known_for_owner(&announcement.sender)
-            .expect("le propriétaire a été vérifié avant l'appel");
-        self.refresh_player(id, announcement.sender, announcement.session_port)
-            .await
+        let Some(service_name) = self.well_known_name_for_owner(&announcement.sender) else {
+            return Ok(false);
+        };
+        let id = PlayerId::new(&service_name);
+        self.refresh_player(
+            id,
+            service_name,
+            announcement.sender,
+            announcement.session_port,
+        )
+        .await
     }
 
     /// Ouvre ou actualise la session d'un lecteur identifié par son nom.
     ///
-    /// `destination` est le nom AllJoyn utilisé pour joindre la session : nom
-    /// unique relayé quand il est connu, sinon nom bien connu annoncé.
+    /// `service_name` est le nom bien connu complet du lecteur ; `destination`
+    /// est le nom AllJoyn utilisé pour joindre la session (nom unique relayé
+    /// quand il est connu, sinon nom bien connu annoncé).
     async fn refresh_player(
         &mut self,
         id: PlayerId,
+        service_name: String,
         destination: String,
         session_port: u16,
     ) -> Result<bool, DiscoveryError> {
@@ -410,6 +431,7 @@ impl<'a> Discovery<'a> {
 
         let player = Player {
             id,
+            service_name,
             unique_name: destination,
             session_port,
             session_id,
@@ -451,7 +473,10 @@ impl<'a> Discovery<'a> {
         let mut changed = false;
 
         for announcement in pending {
-            if self.well_known_for_owner(&announcement.sender).is_none() {
+            if self
+                .well_known_name_for_owner(&announcement.sender)
+                .is_none()
+            {
                 self.pending.push(announcement);
             } else if self.process_announcement(announcement).await? {
                 changed = true;
@@ -461,12 +486,12 @@ impl<'a> Discovery<'a> {
         Ok(changed)
     }
 
-    /// Renvoie le nom de service bien connu associé à un nom unique.
-    fn well_known_for_owner(&self, owner: &str) -> Option<PlayerId> {
+    /// Renvoie le nom de service bien connu complet associé à un nom unique.
+    fn well_known_name_for_owner(&self, owner: &str) -> Option<String> {
         self.names
             .iter()
             .find(|(_, known_owner)| known_owner.as_str() == owner)
-            .map(|(name, _)| PlayerId::new(name))
+            .map(|(name, _)| name.clone())
     }
 
     /// Retrouve le nom de service bien connu qui appartient à `owner`.

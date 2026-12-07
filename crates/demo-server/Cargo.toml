@@ -1,0 +1,11 @@
+[package]
+name = "demo-server"
+description = "Lecteur AllPlay factice pour observer le protocole net.allplay.ZoneManager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+allplay-server-base.workspace = true
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }

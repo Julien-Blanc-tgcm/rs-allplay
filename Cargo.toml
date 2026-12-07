@@ -3,6 +3,7 @@ members = [
     "crates/allplay-client-base",
     "crates/allplay-media",
     "crates/allplay-server-base",
+    "crates/demo-server",
 ]
 resolver = "2"
 
@@ -15,3 +16,4 @@ description = "Implémentation du protocole AllPlay au-dessus d'AllJoyn"
 [workspace.dependencies]
 alljoyn = { path = "../rs-alljoyn" }
 allplay-client-base = { path = "crates/allplay-client-base" }
+allplay-server-base = { path = "crates/allplay-server-base" }

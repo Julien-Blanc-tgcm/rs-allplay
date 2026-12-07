@@ -60,7 +60,7 @@ fn about_metadata(options: &Options) -> Value {
             text("DefaultLanguage", "en"),
             text("DeviceName", &options.display_name),
             text("DeviceId", &options.device_id),
-            text("AppName", "AllPlay Player"),
+            text("AppName", "Qualcomm AllPlay Smart Audio Module"),
             text("Manufacturer", "Qualcomm Connected Experiences, Inc."),
             text("ModelNumber", "1"),
             text("Description", "AllPlay Player Runtime"),
@@ -152,26 +152,37 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn metadata_exposes_the_device_id() {
+    fn metadata_string(name: &str) -> Option<String> {
         let Value::Array { values, .. } = about_metadata(&options()) else {
             panic!("métadonnée attendue sous forme de dictionnaire");
         };
-        let device_id = values.iter().find_map(|entry| match entry {
-            Value::DictEntry(key, value) if **key == Value::String("DeviceId".to_owned()) => {
+        values.iter().find_map(|entry| match entry {
+            Value::DictEntry(key, value) if **key == Value::String(name.to_owned()) => {
                 match value.as_ref() {
                     Value::Variant { value, .. } => match value.as_ref() {
-                        Value::String(id) => Some(id.clone()),
+                        Value::String(text) => Some(text.clone()),
                         _ => None,
                     },
                     _ => None,
                 }
             }
             _ => None,
-        });
+        })
+    }
+
+    #[test]
+    fn metadata_exposes_the_device_id() {
         assert_eq!(
-            device_id.as_deref(),
+            metadata_string("DeviceId").as_deref(),
             Some("00000000000000000000000000000001")
+        );
+    }
+
+    #[test]
+    fn metadata_exposes_the_allplay_app_name() {
+        assert_eq!(
+            metadata_string("AppName").as_deref(),
+            Some("Qualcomm AllPlay Smart Audio Module")
         );
     }
 }

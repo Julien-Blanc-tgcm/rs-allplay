@@ -67,6 +67,15 @@ pub struct Options {
     pub time_server_port: u16,
     /// Interprétation de `SetZoneLead`.
     pub set_zone_lead_mode: SetZoneLeadMode,
+    /// Intervalle de réémission de l'annonce `About`, en secondes.
+    ///
+    /// `None` (défaut) n'émet l'annonce qu'au démarrage en simple découverte,
+    /// et toutes les 5 secondes quand `--link` est utilisé (le meneur a besoin
+    /// d'une annonce récente). Les routeurs AllJoyn conservent les signaux
+    /// sessionless et les rejouent aux abonnés tardifs ; réémettre fait
+    /// créer/détruire par le routeur de référence de nouveaux noms
+    /// `org.alljoyn.sl…`, d'où des `Lost`/`FoundAdvertisedName` en boucle.
+    pub about_interval: Option<u64>,
 }
 
 impl Options {
@@ -92,6 +101,7 @@ impl Options {
         let mut time_server_ip = "127.0.0.1".to_owned();
         let mut time_server_port = 0u16;
         let mut set_zone_lead_mode = SetZoneLeadMode::Slave;
+        let mut about_interval = None;
 
         let mut args = args.into_iter();
         while let Some(argument) = args.next() {
@@ -111,6 +121,14 @@ impl Options {
                 "--join" => join = Some(next_value(&mut args, "--join")?),
                 "--link" => link = Some(next_value(&mut args, "--link")?),
                 "--time-server-ip" => time_server_ip = next_value(&mut args, "--time-server-ip")?,
+                "--about-interval" => {
+                    let value = next_value(&mut args, "--about-interval")?;
+                    about_interval = Some(
+                        value
+                            .parse()
+                            .map_err(|_| format!("intervalle About invalide : {value}"))?,
+                    );
+                }
                 "--time-server-port" => {
                     let value = next_value(&mut args, "--time-server-port")?;
                     time_server_port = value
@@ -145,12 +163,15 @@ impl Options {
                 "identifiant de device invalide : {device_id} (lettres, chiffres et tirets uniquement)"
             ));
         }
-        if !instance
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric())
+        if instance.is_empty()
+            || !instance
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric())
+            || instance.starts_with(|character: char| character.is_ascii_digit())
         {
             return Err(format!(
-                "suffixe d'instance invalide : {instance} (lettres et chiffres uniquement)"
+                "suffixe d'instance invalide : {instance} \
+                 (lettres et chiffres, premier caractère alphabétique)"
             ));
         }
 
@@ -169,6 +190,7 @@ impl Options {
             time_server_ip,
             time_server_port,
             set_zone_lead_mode,
+            about_interval,
         }))
     }
 
@@ -219,6 +241,9 @@ Options :
   --time-server-ip <IP>     IP annoncée dans SetZoneLead (défaut : 127.0.0.1)
   --time-server-port <PORT> Port annoncé dans SetZoneLead (défaut : 0)
   --set-zone-lead <MODE>    Interprétation de SetZoneLead : slave (défaut) ou lead
+  --about-interval <SECONDES> Réémet l'annonce About tous les N s (défaut : 5
+                            avec --link, sinon une seule émission ; les routeurs
+                            rejouent les signaux sessionless aux abonnés tardifs)
   -h, --help                Affiche cette aide
 
 Pendant l'exécution, les commandes suivantes sont lues sur l'entrée standard :
@@ -249,12 +274,18 @@ where
 
 /// Génère un jeton alphanumérique court.
 pub(crate) fn short_token(len: usize) -> String {
+    /// Le premier caractère d'un élément de nom AllJoyn doit être alphabétique.
+    const INITIAL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    Uuid::new_v4()
-        .as_bytes()
+    let uuid = Uuid::new_v4();
+    uuid.as_bytes()
         .iter()
         .take(len)
-        .map(|byte| ALPHABET[*byte as usize % ALPHABET.len()] as char)
+        .enumerate()
+        .map(|(index, byte)| {
+            let alphabet = if index == 0 { INITIAL } else { ALPHABET };
+            alphabet[*byte as usize % alphabet.len()] as char
+        })
         .collect()
 }
 
@@ -328,6 +359,12 @@ mod tests {
     }
 
     #[test]
+    fn about_interval_defaults_follow_the_scenario() {
+        assert_eq!(parse(&[]).about_interval, None);
+        assert_eq!(parse(&["--about-interval", "30"]).about_interval, Some(30));
+    }
+
+    #[test]
     fn help_is_reported_without_options() {
         let parsed = Options::parse(["--help".to_owned()]);
         assert!(matches!(parsed, Ok(None)));
@@ -338,5 +375,23 @@ mod tests {
         assert!(Options::parse(["--time-server-port".to_owned(), "x".to_owned()]).is_err());
         assert!(Options::parse(["--set-zone-lead".to_owned(), "x".to_owned()]).is_err());
         assert!(Options::parse(["--inconnu".to_owned()]).is_err());
+        assert!(Options::parse(["--instance".to_owned(), "2gVWtoDDT".to_owned()]).is_err());
+        assert!(Options::parse(["--instance".to_owned(), String::new()]).is_err());
+        assert!(Options::parse(["--about-interval".to_owned(), "x".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn random_instance_starts_with_a_letter() {
+        for _ in 0..200 {
+            let token = short_token(9);
+            assert_eq!(token.len(), 9);
+            assert!(
+                token.starts_with(|character: char| character.is_ascii_alphabetic()),
+                "suffixe invalide : {token}"
+            );
+            assert!(token
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric()));
+        }
     }
 }

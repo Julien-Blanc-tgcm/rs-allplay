@@ -122,12 +122,19 @@ sa métadonnée `a{sv}`. C'est cette valeur qui permet au meneur de relier le no
 de base `net.allplay.MediaPlayer.i<deviceId>` au nom complet de l'esclave. Sans
 `DeviceId`, le meneur ne contacte jamais l'esclave.
 
-Le meneur ne prend en compte l'esclave qu'**après avoir traité cette annonce**.
-Une annonce émise avant que le lien de noms soit établi n'est pas vue ; il faut
-donc réémettre périodiquement. Le lecteur factice annonce toutes les 5 secondes,
-ce qui rend la première jonction possible quelques secondes après le démarrage.
-Un `CreateZone` lancé trop tôt renvoie une zone vide (`a{si}` sans esclave) et
-n'appelle jamais l'esclave.
+Le meneur ne prend en compte l'esclave qu'**après avoir traité une annonce
+récente**. Une annonce émise avant que le lien de noms soit établi n'est pas
+vue, et une annonce trop ancienne n'est pas utilisée au moment du `CreateZone` :
+dans le scénario de zone (`--link`), le lecteur factice réémet donc l'annonce
+toutes les 5 secondes. Un `CreateZone` lancé trop tôt renvoie une zone vide
+(`a{si}` sans esclave) et n'appelle jamais l'esclave.
+
+Cette réémission a un coût : chaque signal sessionless fait créer puis détruire
+par le routeur de référence un nouveau nom `org.alljoyn.sl…`, ce qui produit des
+`LostAdvertisedName`/`FoundAdvertisedName` en boucle chez les clients. En simple
+découverte (sans `--link`), le lecteur n'émet donc l'annonce qu'une fois au
+démarrage : les routeurs AllJoyn conservent les signaux sessionless et les
+rejouent aux abonnés tardifs.
 
 ## Ce qui reste hypothétique
 

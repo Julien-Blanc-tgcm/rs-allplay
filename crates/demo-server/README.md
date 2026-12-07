@@ -31,7 +31,7 @@ Options principales :
 | `--router <ADRESSE>` | Routeur AllJoyn (défaut : `127.0.0.1:9955`) |
 | `--name <NOM>` | Nom affiché renvoyé par `GetPlayerInfo` |
 | `--device-id <ID>` | Identifiant de device stable ; un UUID est tiré par défaut |
-| `--instance <SUFFIXE>` | Suffixe d'instance du nom de service, non stable |
+| `--instance <SUFFIXE>` | Suffixe d'instance du nom de service, non stable (doit commencer par une lettre) |
 | `--zone-id <ID>` | Identifiant de zone initial |
 | `--no-system` | N'enregistre pas l'endpoint système |
 | `--join <MENEUR>` | Rejoint la zone d'un meneur dès le démarrage |
@@ -39,6 +39,7 @@ Options principales :
 | `--time-server-ip <IP>` | IP annoncée dans `SetZoneLead` |
 | `--time-server-port <PORT>` | Port annoncé dans `SetZoneLead` |
 | `--set-zone-lead slave\|lead` | Interprétation de `SetZoneLead` (défaut : `slave`) |
+| `--about-interval <SECONDES>` | Réémet l'annonce `About` tous les N s (défaut : `5` avec `--link`, sinon une seule émission) |
 
 Le nom de service média suit le format observé
 `net.allplay.MediaPlayer.i<deviceId>.<suffixe>`. Seul le `deviceId` est stable ;
@@ -93,8 +94,15 @@ et n'envoie jamais `SetZoneLead`. Le détail du protocole est décrit dans
 [`docs/zones.md`](../../docs/zones.md).
 
 Le meneur ne prend aussi en compte l'esclave qu'après avoir traité son annonce
-`About` (qui porte le `DeviceId`). Le serveur la réémet toutes les 5 secondes ;
-attendre quelques secondes après le démarrage avant de lancer `CreateZone`.
+`About` (qui porte le `DeviceId`). En simple découverte, le serveur l'émet une
+fois au démarrage : les routeurs AllJoyn conservent les signaux sessionless et
+les rejouent aux abonnés tardifs. Ne pas réémettre périodiquement sans raison :
+le routeur de référence crée et détruit alors de nouveaux noms
+`org.alljoyn.sl…` à chaque émission, ce qui provoque des
+`LostAdvertisedName`/`FoundAdvertisedName` en boucle chez les clients (console
+AllJoyn notamment). Le scénario de zone (`--link`) réémet automatiquement
+toutes les 5 s, car le meneur n'utilise qu'une annonce récente ;
+`--about-interval <SECONDES>` permet de changer ce délai.
 
 Sur les lecteurs réels observés, `CreateZone` avec une liste d'esclaves non
 vide ne répond qu'au bout d'une dizaine de secondes, puis le lecteur coupe

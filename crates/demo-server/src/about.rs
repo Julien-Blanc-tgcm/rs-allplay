@@ -60,7 +60,7 @@ fn about_metadata(options: &Options) -> Value {
             text("DefaultLanguage", "en"),
             text("DeviceName", &options.display_name),
             text("DeviceId", &options.device_id),
-            text("AppName", "Qualcomm AllPlay Smart Audio Module"),
+            text("AppName", "AllPlay Player"),
             text("Manufacturer", "Qualcomm Connected Experiences, Inc."),
             text("ModelNumber", "1"),
             text("Description", "AllPlay Player Runtime"),
@@ -182,7 +182,7 @@ mod tests {
     fn metadata_exposes_the_allplay_app_name() {
         assert_eq!(
             metadata_string("AppName").as_deref(),
-            Some("Qualcomm AllPlay Smart Audio Module")
+            Some("AllPlay Player")
         );
     }
 }

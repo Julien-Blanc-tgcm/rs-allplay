@@ -144,10 +144,20 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     );
     let media = MediaPlayerService::new(device.clone());
     let system = SystemService::new(device.clone());
+    let media_objects = MediaPlayerService::<Device>::alljoyn_object_descriptions();
+
+    // Annonce complète avant l'enregistrement : `register_service_objects`
+    // émet sa propre annonce `About` (AppId + DefaultLanguage seulement) au
+    // moment de l'enregistrement. Un client déjà abonné qui ne retient que la
+    // première annonce d'un émetteur ne verrait donc jamais `AppName`. Émettre
+    // la nôtre avant garantit que la première annonce reçue porte toute la
+    // métadonnée (AppName, DeviceId, etc.).
+    if let Err(error) = about::announce(&bus, &options, &media_objects).await {
+        tracer.info(&format!("annonce About initiale impossible : {error}"));
+    }
 
     let media_registration = media.register_alljoyn_as(&bus, &media_name).await?;
     let mut media_sessions = media_registration.sessions;
-    let media_objects = MediaPlayerService::<Device>::alljoyn_object_descriptions();
 
     // Les objets sont liés au bus, pas au port de session : lier les ports 2 et
     // 3 suffit à exposer le même endpoint média sur les trois ports du device
@@ -191,26 +201,29 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     }
     let _link_session = link_session;
 
-    if let Err(error) = about::announce(&bus, &options, &media_objects).await {
-        tracer.info(&format!("annonce About complète impossible : {error}"));
-    } else {
-        tracer.info("annonce About complète émise (DeviceId inclus)");
-    }
-    {
-        // L'annonce d'enregistrement de `rs-alljoyn` ne porte pas `DeviceId`.
-        // Une émission périodique garantit qu'un meneur qui établit son lien
-        // après le démarrage reçoit tout de même l'identité du lecteur. Le
-        // meneur ne prend en compte un esclave qu'après avoir traité cette
-        // annonce : un intervalle court accélère la première jonction.
+    // Les routeurs AllJoyn conservent les signaux sessionless et les rejouent
+    // aux abonnés tardifs : une seule annonce suffit pour la découverte. En
+    // revanche, un meneur ne prend en compte l'esclave qu'après avoir traité
+    // une annonce récente ; le scénario de zone (`--link`) réémet donc par
+    // défaut toutes les 5 s. Réémettre fait créer puis détruire par le routeur
+    // de référence un nouveau nom `org.alljoyn.sl…` à chaque émission, d'où
+    // des Lost/FoundAdvertisedName en boucle chez les clients : on ne le fait
+    // pas pour une simple découverte.
+    let about_interval =
+        options
+            .about_interval
+            .unwrap_or(if options.link.is_some() { 5 } else { 0 });
+    if about_interval > 0 {
+        let interval = Duration::from_secs(about_interval);
         let bus = Arc::clone(&bus);
         let options = options.clone();
         let tracer = tracer.clone();
         let objects = media_objects.clone();
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(5));
-            interval.tick().await;
+            let mut ticker = tokio::time::interval(interval);
+            ticker.tick().await;
             loop {
-                interval.tick().await;
+                ticker.tick().await;
                 if let Err(error) = about::announce(&bus, &options, &objects).await {
                     tracer.info(&format!("annonce About périodique impossible : {error}"));
                 }
@@ -294,6 +307,16 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
         }
     };
     let _advertised_names = advertised_names;
+
+    // L'annonce est émise après l'enregistrement de l'intérêt About
+    // (`WhoImplements`) : le routeur ne conserve un signal sessionless que
+    // s'il correspond déjà à une règle locale. Émise trop tôt, l'annonce
+    // n'est jamais rejouée aux clients qui se connectent plus tard.
+    if let Err(error) = about::announce(&bus, &options, &media_objects).await {
+        tracer.info(&format!("annonce About complète impossible : {error}"));
+    } else {
+        tracer.info("annonce About complète émise (DeviceId inclus)");
+    }
 
     let mut lead_session: Option<(String, u32)> = None;
     if let Some(lead) = options.join.clone() {

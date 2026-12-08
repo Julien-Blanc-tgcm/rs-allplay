@@ -24,11 +24,14 @@ use crate::cli::Options;
 /// Version du protocole `About` annoncée par le device de référence.
 const ABOUT_VERSION: u16 = 1;
 
-/// Port de session de l'endpoint média.
-const MEDIA_SESSION_PORT: u16 = 1;
+/// Nom d'application annoncé par l'endpoint média.
+pub const MEDIA_APP_NAME: &str = "AllPlay Player";
+
+/// Nom d'application annoncé par l'endpoint système.
+pub const SYSTEM_APP_NAME: &str = "Qualcomm AllPlay Smart Audio Module";
 
 /// Construit une valeur `a{sv}` à partir de paires nom / variante.
-fn about_metadata(options: &Options) -> Value {
+fn about_metadata(options: &Options, app_name: &str) -> Value {
     let string_type = SignatureType::String;
     let entry_type = SignatureType::DictEntry(
         Box::new(SignatureType::String),
@@ -60,7 +63,7 @@ fn about_metadata(options: &Options) -> Value {
             text("DefaultLanguage", "en"),
             text("DeviceName", &options.display_name),
             text("DeviceId", &options.device_id),
-            text("AppName", "AllPlay Player"),
+            text("AppName", app_name),
             text("Manufacturer", "Qualcomm Connected Experiences, Inc."),
             text("ModelNumber", "1"),
             text("Description", "AllPlay Player Runtime"),
@@ -87,11 +90,19 @@ fn about_metadata(options: &Options) -> Value {
     }
 }
 
-/// Émet une annonce `About.Announce` complète pour l'endpoint média.
+/// Émet une annonce `About.Announce` complète pour un endpoint.
+///
+/// `port` est le port de session de l'endpoint : un lecteur physique en expose
+/// deux (média sur `1`, système sur `1000`), chacun sur une connexion AllJoyn
+/// distincte et donc avec un nom unique différent. `app_name` est le nom
+/// d'application publié dans `AppName` ; il diffère entre les deux endpoints
+/// sur un lecteur réel.
 pub async fn announce(
     bus: &BusAttachment,
     options: &Options,
     objects: &[(&str, &[&str])],
+    port: u16,
+    app_name: &str,
 ) -> Result<(), BusError> {
     let string_type = SignatureType::String;
     let description_type = SignatureType::Struct(vec![
@@ -121,12 +132,12 @@ pub async fn announce(
         ABOUT_ANNOUNCE_SIGNATURE,
         &[
             Value::UInt16(ABOUT_VERSION),
-            Value::UInt16(MEDIA_SESSION_PORT),
+            Value::UInt16(port),
             Value::Array {
                 element_type: description_type,
                 values: described,
             },
-            about_metadata(options),
+            about_metadata(options, app_name),
         ],
     )
     .await?;
@@ -152,8 +163,8 @@ mod tests {
         .unwrap()
     }
 
-    fn metadata_string(name: &str) -> Option<String> {
-        let Value::Array { values, .. } = about_metadata(&options()) else {
+    fn metadata_string(name: &str, app_name: &str) -> Option<String> {
+        let Value::Array { values, .. } = about_metadata(&options(), app_name) else {
             panic!("métadonnée attendue sous forme de dictionnaire");
         };
         values.iter().find_map(|entry| match entry {
@@ -173,16 +184,24 @@ mod tests {
     #[test]
     fn metadata_exposes_the_device_id() {
         assert_eq!(
-            metadata_string("DeviceId").as_deref(),
+            metadata_string("DeviceId", MEDIA_APP_NAME).as_deref(),
             Some("00000000000000000000000000000001")
         );
     }
 
     #[test]
-    fn metadata_exposes_the_allplay_app_name() {
+    fn media_endpoint_exposes_the_media_app_name() {
         assert_eq!(
-            metadata_string("AppName").as_deref(),
+            metadata_string("AppName", MEDIA_APP_NAME).as_deref(),
             Some("AllPlay Player")
+        );
+    }
+
+    #[test]
+    fn system_endpoint_exposes_the_mcu_system_app_name() {
+        assert_eq!(
+            metadata_string("AppName", SYSTEM_APP_NAME).as_deref(),
+            Some("Qualcomm AllPlay Smart Audio Module")
         );
     }
 }

@@ -32,11 +32,13 @@ use allplay_server_base::alljoyn::{
     HEADER_FIELD_SENDER,
 };
 use allplay_server_base::allplay_client_base::constants::{
-    MEDIA_PLAYER_PATH, MEDIA_PLAYER_PORT, MEDIA_PLAYER_SERVICE, ZONE_MANAGER_INTERFACE,
+    MCU_SYSTEM_PORT, MEDIA_PLAYER_PATH, MEDIA_PLAYER_PORT, MEDIA_PLAYER_SERVICE,
+    ZONE_MANAGER_INTERFACE,
 };
 use allplay_server_base::allplay_client_base::{MediaPlayerClient, ZoneManagerClient};
 use allplay_server_base::{MediaPlayerService, SystemService, ZoneManagerHandler};
 
+use crate::about::{MEDIA_APP_NAME, SYSTEM_APP_NAME};
 use crate::cli::{short_token, Options, SetZoneLeadMode};
 use crate::device::{device_id_of_service, Device, DeviceEvent, ZoneSnapshot};
 use crate::trace::Tracer;
@@ -120,10 +122,30 @@ fn parse_options() -> Option<Options> {
 
 async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let tracer = Tracer::new();
-    let bus = Arc::new(BusAttachment::new());
 
+    // Un lecteur AllPlay physique expose deux endpoints AllJoyn distincts :
+    // le média sur le port `1` et le système sur le port `1000`. Ce sont deux
+    // connexions séparées, donc deux noms uniques. Une seule connexion ne
+    // pourrait annoncer qu'un port à la fois : les clients indexent les
+    // annonces `About` par nom unique et ne conserveraient que la première.
+    let media_bus = Arc::new(BusAttachment::new());
     tracer.info(&format!("connexion au routeur AllJoyn {}", options.router));
-    bus.connect_tcp(&options.router).await?;
+    media_bus.connect_tcp(&options.router).await?;
+
+    let system_bus = if options.system_endpoint {
+        let bus = Arc::new(BusAttachment::new());
+        match bus.connect_tcp(&options.router).await {
+            Ok(()) => Some(bus),
+            Err(error) => {
+                tracer.info(&format!(
+                    "connexion du bus système impossible : {error} (endpoint système désactivé)"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let media_name = options.media_service_name();
     let system_name = options.system_service_name();
@@ -145,6 +167,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let media = MediaPlayerService::new(device.clone());
     let system = SystemService::new(device.clone());
     let media_objects = MediaPlayerService::<Device>::alljoyn_object_descriptions();
+    let system_objects = SystemService::<Device>::alljoyn_object_descriptions();
 
     // Annonce complète avant l'enregistrement : `register_service_objects`
     // émet sa propre annonce `About` (AppId + DefaultLanguage seulement) au
@@ -152,11 +175,19 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     // première annonce d'un émetteur ne verrait donc jamais `AppName`. Émettre
     // la nôtre avant garantit que la première annonce reçue porte toute la
     // métadonnée (AppName, DeviceId, etc.).
-    if let Err(error) = about::announce(&bus, &options, &media_objects).await {
+    if let Err(error) = about::announce(
+        &media_bus,
+        &options,
+        &media_objects,
+        MEDIA_PLAYER_PORT,
+        MEDIA_APP_NAME,
+    )
+    .await
+    {
         tracer.info(&format!("annonce About initiale impossible : {error}"));
     }
 
-    let media_registration = media.register_alljoyn_as(&bus, &media_name).await?;
+    let media_registration = media.register_alljoyn_as(&media_bus, &media_name).await?;
     let mut media_sessions = media_registration.sessions;
 
     // Les objets sont liés au bus, pas au port de session : lier les ports 2 et
@@ -165,7 +196,10 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let mut extra_two = None;
     let mut extra_three = None;
     for port in EXTRA_MEDIA_SESSION_PORTS {
-        match bus.bind_session_port(port, SessionOptions::default()).await {
+        match media_bus
+            .bind_session_port(port, SessionOptions::default())
+            .await
+        {
             Ok((bound, receiver)) => {
                 tracer.info(&format!(
                     "port de session média {bound} lié (mêmes objets que le port {MEDIA_PLAYER_PORT})"
@@ -189,7 +223,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let mut link_session: Option<u32> = None;
     if let Some(leader) = options.link.clone() {
         tracer.info(&format!("établissement du lien ALL_NAMES vers {leader}"));
-        match link_names(&bus, &tracer, &leader).await {
+        match link_names(&media_bus, &tracer, &leader).await {
             Some(session) => {
                 tracer.info(&format!(
                     "lien ALL_NAMES actif vers {leader} (session {session})"
@@ -215,7 +249,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
             .unwrap_or(if options.link.is_some() { 5 } else { 0 });
     if about_interval > 0 {
         let interval = Duration::from_secs(about_interval);
-        let bus = Arc::clone(&bus);
+        let bus = Arc::clone(&media_bus);
         let options = options.clone();
         let tracer = tracer.clone();
         let objects = media_objects.clone();
@@ -224,15 +258,18 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                if let Err(error) = about::announce(&bus, &options, &objects).await {
+                if let Err(error) =
+                    about::announce(&bus, &options, &objects, MEDIA_PLAYER_PORT, MEDIA_APP_NAME)
+                        .await
+                {
                     tracer.info(&format!("annonce About périodique impossible : {error}"));
                 }
             }
         });
     }
 
-    let mut system_sessions = if options.system_endpoint {
-        match system.register_alljoyn_as(&bus, &system_name).await {
+    let mut system_sessions = match &system_bus {
+        Some(bus) => match system.register_alljoyn_as(bus, &system_name).await {
             Ok(registration) => Some(registration.sessions),
             Err(error) => {
                 tracer.info(&format!(
@@ -240,10 +277,22 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
                 ));
                 None
             }
-        }
-    } else {
-        None
+        },
+        None => None,
     };
+    if let (Some(bus), true) = (&system_bus, system_sessions.is_some()) {
+        if let Err(error) = about::announce(
+            bus,
+            &options,
+            &system_objects,
+            MCU_SYSTEM_PORT,
+            SYSTEM_APP_NAME,
+        )
+        .await
+        {
+            tracer.info(&format!("annonce About système impossible : {error}"));
+        }
+    }
 
     tracer.info(&format!(
         "endpoint média : {media_name} (port de session {MEDIA_PLAYER_PORT})"
@@ -268,11 +317,19 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
             "mode passif : ni recherche de noms ni abonnement aux signaux (aucun lien sortant)",
         );
     } else {
-        match bus.who_implements().await {
-            Ok(()) => tracer.info("abonnement About activé (WhoImplements)"),
-            Err(error) => tracer.info(&format!("abonnement About impossible : {error}")),
+        match media_bus.who_implements().await {
+            Ok(()) => tracer.info("abonnement About média activé (WhoImplements)"),
+            Err(error) => tracer.info(&format!("abonnement About média impossible : {error}")),
         }
-        subscribe_zone_signals(&bus, &tracer).await;
+        subscribe_zone_signals(&media_bus, &tracer).await;
+        if let (Some(bus), true) = (&system_bus, system_sessions.is_some()) {
+            match bus.who_implements().await {
+                Ok(()) => tracer.info("abonnement About système activé (WhoImplements)"),
+                Err(error) => {
+                    tracer.info(&format!("abonnement About système impossible : {error}"))
+                }
+            }
+        }
     }
 
     if options.capture_ports.is_empty() {
@@ -293,7 +350,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let advertised_names = if options.passive {
         None
     } else {
-        match bus.find_advertised_name(MEDIA_PLAYER_SERVICE).await {
+        match media_bus.find_advertised_name(MEDIA_PLAYER_SERVICE).await {
             Ok((reply, receiver)) => {
                 tracer.info(&format!("recherche des noms média activée ({reply:?})"));
                 Some(receiver)
@@ -312,15 +369,38 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     // (`WhoImplements`) : le routeur ne conserve un signal sessionless que
     // s'il correspond déjà à une règle locale. Émise trop tôt, l'annonce
     // n'est jamais rejouée aux clients qui se connectent plus tard.
-    if let Err(error) = about::announce(&bus, &options, &media_objects).await {
-        tracer.info(&format!("annonce About complète impossible : {error}"));
+    if let Err(error) = about::announce(
+        &media_bus,
+        &options,
+        &media_objects,
+        MEDIA_PLAYER_PORT,
+        MEDIA_APP_NAME,
+    )
+    .await
+    {
+        tracer.info(&format!("annonce About média impossible : {error}"));
     } else {
-        tracer.info("annonce About complète émise (DeviceId inclus)");
+        tracer.info("annonce About média émise (DeviceId inclus)");
+    }
+    if let (Some(bus), true) = (&system_bus, system_sessions.is_some()) {
+        if let Err(error) = about::announce(
+            bus,
+            &options,
+            &system_objects,
+            MCU_SYSTEM_PORT,
+            SYSTEM_APP_NAME,
+        )
+        .await
+        {
+            tracer.info(&format!("annonce About système impossible : {error}"));
+        } else {
+            tracer.info("annonce About système émise (DeviceId inclus)");
+        }
     }
 
     let mut lead_session: Option<(String, u32)> = None;
     if let Some(lead) = options.join.clone() {
-        let bus_task = Arc::clone(&bus);
+        let bus_task = Arc::clone(&media_bus);
         let device_task = device.clone();
         let tracer_task = tracer.clone();
         let our_name = our_slave_name.clone();
@@ -359,11 +439,12 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let mut console_open = true;
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
-    let mut incoming = bus.subscribe();
+    let mut media_incoming = media_bus.subscribe();
+    let mut system_incoming = system_bus.as_ref().map(|bus| bus.subscribe());
 
     loop {
         tokio::select! {
-            message = incoming.recv() => {
+            message = media_incoming.recv() => {
                 match message {
                     Ok(message) => {
                         tracer.incoming(&message);
@@ -377,21 +458,17 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
                             let resolved = if interface.as_deref()
                                 == Some(ZONE_MANAGER_INTERFACE)
                             {
-                                resolve_media_name(&bus, sender.as_deref(), &tracer).await
+                                resolve_media_name(&media_bus, sender.as_deref(), &tracer).await
                             } else {
                                 None
                             };
                             device.set_current_sender(sender, resolved);
 
-                            let mut handled = media.dispatch_alljoyn(&bus, &message).await?;
-                            if !handled {
-                                handled = system.dispatch_alljoyn(&bus, &message).await?;
-                            }
-                            if !handled {
-                                bus.reply_with_error(
+                            if !media.dispatch_alljoyn(&media_bus, &message).await? {
+                                media_bus.reply_with_error(
                                     &message,
                                     DBUS_ERROR_UNKNOWN_OBJECT,
-                                    "objet ou interface non exposé par le serveur de démonstration",
+                                    "objet ou interface non exposé par l'endpoint média",
                                 )
                                 .await?;
                             }
@@ -403,25 +480,54 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
+            message = recv_optional_message(system_incoming.as_mut()) => {
+                match message {
+                    Ok(message) => {
+                        tracer.incoming(&message);
+                        if message.message_type == MessageType::MethodCall
+                            && !is_accept_session(&message)
+                        {
+                            let bus = system_bus
+                                .as_ref()
+                                .expect("récepteur système associé au bus système");
+                            if !system.dispatch_alljoyn(bus, &message).await? {
+                                bus.reply_with_error(
+                                    &message,
+                                    DBUS_ERROR_UNKNOWN_OBJECT,
+                                    "objet ou interface non exposé par l'endpoint système",
+                                )
+                                .await?;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
+                        tracer.lagged(count);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
+                }
+            }
             event = media_sessions.recv() => {
-                handle_session_event(event?, &bus, &tracer, "média").await?;
+                handle_session_event(event?, &media_bus, &tracer, "média").await?;
             }
             event = recv_optional_session(system_sessions.as_mut()) => {
-                handle_session_event(event?, &bus, &tracer, "système").await?;
+                let bus = system_bus
+                    .as_ref()
+                    .expect("session système associée au bus système");
+                handle_session_event(event?, bus, &tracer, "système").await?;
             }
             event = recv_optional_session(extra_two.as_mut()) => {
-                handle_session_event(event?, &bus, &tracer, "média (port 2)").await?;
+                handle_session_event(event?, &media_bus, &tracer, "média (port 2)").await?;
             }
             event = recv_optional_session(extra_three.as_mut()) => {
-                handle_session_event(event?, &bus, &tracer, "média (port 3)").await?;
+                handle_session_event(event?, &media_bus, &tracer, "média (port 3)").await?;
             }
             Some(event) = event_rx.recv() => {
-                handle_device_event(event, &bus, &media, &tracer, &options, &outcome_tx).await?;
+                handle_device_event(event, &media_bus, &media, &tracer, &options, &outcome_tx).await?;
             }
             Some(outcome) = outcome_rx.recv() => {
                 handle_background_outcome(
                     outcome,
-                    &bus,
+                    &media_bus,
                     &media,
                     &tracer,
                     &mut lead_session,
@@ -433,7 +539,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     Ok(Some(line)) => {
                         if !handle_command(
                             &line,
-                            &bus,
+                            &media_bus,
                             &media,
                             &tracer,
                             &media_name,
@@ -465,7 +571,10 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
         }
     }
 
-    bus.disconnect().await;
+    media_bus.disconnect().await;
+    if let Some(bus) = &system_bus {
+        bus.disconnect().await;
+    }
     Ok(())
 }
 
@@ -926,6 +1035,17 @@ async fn handle_session_event(
 async fn recv_optional_session(
     receiver: Option<&mut SessionPortReceiver<'_>>,
 ) -> Result<SessionPortEvent, BusError> {
+    match receiver {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Reçoit un message du bus système, ou attend indéfiniment si l'endpoint
+/// système est désactivé.
+async fn recv_optional_message(
+    receiver: Option<&mut tokio::sync::broadcast::Receiver<Message>>,
+) -> Result<Message, tokio::sync::broadcast::error::RecvError> {
     match receiver {
         Some(receiver) => receiver.recv().await,
         None => std::future::pending().await,

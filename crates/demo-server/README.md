@@ -13,6 +13,14 @@ L'objectif est de comprendre comment des lecteurs réels forment une zone, en
 particulier l'enchaînement `CreateZone` → `SetZoneLead` → `OnZoneChanged`, et
 la forme exacte du variant `zoneInfo` renvoyé par `GetPlayerInfo`.
 
+Comme un lecteur physique, le serveur utilise **deux connexions AllJoyn
+distinctes**, donc deux noms uniques : l'une porte l'endpoint média sur le port
+de session `1`, l'autre l'endpoint système sur le port `1000`. Une annonce
+`About` ne décrit qu'un port à la fois et les clients indexent les annonces par
+nom unique : une seule connexion ne pourrait donc exposer qu'un port, au gré
+de l'ordre d'arrivée des annonces. Chaque connexion émet sa propre annonce
+complète, avec ses objets et son port.
+
 ## Compilation et lancement
 
 Depuis la racine du workspace :

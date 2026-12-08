@@ -112,7 +112,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 fn parse_options() -> Option<Options> {
     match Options::parse(std::env::args().skip(1)) {
-        Ok(options) => options,
+        Ok(Some(options)) => Some(options),
+        Ok(None) => {
+            // L'aide est demandée explicitement : elle doit être affichée,
+            // sinon `--help` termine silencieusement sans rien montrer.
+            println!("{}", Options::help());
+            None
+        }
         Err(error) => {
             eprintln!("{error}\n\n{}", Options::help());
             std::process::exit(2);

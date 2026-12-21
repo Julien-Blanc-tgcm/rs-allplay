@@ -17,7 +17,7 @@ mod trace;
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
@@ -92,7 +92,13 @@ enum BackgroundOutcome {
         error: String,
     },
     /// Les horodatages renvoyés par les esclaves sont arrivés.
-    SlavesProbed(HashMap<String, i32>),
+    SlavesProbed {
+        /// Horodatage renvoyé par chaque esclave.
+        timestamps: HashMap<String, i32>,
+        /// Session ouverte vers chaque esclave, pour lui adresser des signaux
+        /// de zone (`SlaveState`) comme le fait un vrai meneur.
+        sessions: HashMap<String, u32>,
+    },
     /// La libération d'une zone distante est terminée.
     Released {
         /// Meneur visé.
@@ -405,6 +411,9 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     }
 
     let mut lead_session: Option<(String, u32)> = None;
+    // Sessions ouvertes vers les esclaves de la zone locale, utilisées pour
+    // adresser les signaux de meneur (`SlaveState`) comme un vrai lecteur.
+    let mut local_slave_sessions: HashMap<String, u32> = HashMap::new();
     if let Some(lead) = options.join.clone() {
         let bus_task = Arc::clone(&media_bus);
         let device_task = device.clone();
@@ -537,6 +546,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     &media,
                     &tracer,
                     &mut lead_session,
+                    &mut local_slave_sessions,
                 )
                 .await?;
             }
@@ -551,6 +561,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
                             &media_name,
                             &options,
                             &mut lead_session,
+                            &mut local_slave_sessions,
                             &outcome_tx,
                         )
                         .await?
@@ -844,7 +855,8 @@ async fn wait_for_new_zone(
     None
 }
 
-/// Contacte un esclave avec `SetZoneLead` et renvoie son horodatage.
+/// Contacte un esclave avec `SetZoneLead` et renvoie sa session et son
+/// horodatage.
 ///
 /// La session ouverte vers l'esclave est volontairement conservée : le meneur
 /// peut s'en servir pour les signaux de zone destinés à ses membres.
@@ -854,7 +866,7 @@ async fn probe_slave(
     slave: &str,
     zone_id: &str,
     options: &Options,
-) -> Result<Option<i32>, Box<dyn Error>> {
+) -> Result<(u32, i32), Box<dyn Error>> {
     let session = bus.join_session(slave, MEDIA_PLAYER_PORT).await?;
     tracer.info(&format!("session {session} ouverte vers l'esclave {slave}"));
     let destination = routing_destination(bus, slave, tracer).await;
@@ -881,7 +893,7 @@ async fn probe_slave(
     match result {
         Ok(timestamp) => {
             tracer.info(&format!("SetZoneLead sur {slave} -> timestamp {timestamp}"));
-            Ok(Some(timestamp))
+            Ok((session, timestamp))
         }
         Err(error) => {
             let _ = bus.leave_session(session).await;
@@ -922,18 +934,22 @@ async fn handle_device_event(
             let outcome_tx = outcome_tx.clone();
             tokio::spawn(async move {
                 let mut timestamps = HashMap::new();
+                let mut sessions = HashMap::new();
                 for slave in slaves.keys() {
                     match probe_slave(&bus, &tracer, slave, &zone_id, &options).await {
-                        Ok(Some(stamp)) => {
+                        Ok((session, stamp)) => {
                             timestamps.insert(slave.clone(), stamp);
+                            sessions.insert(slave.clone(), session);
                         }
-                        Ok(None) => {}
                         Err(error) => {
                             tracer.info(&format!("SetZoneLead vers {slave} impossible : {error}"));
                         }
                     }
                 }
-                let _ = outcome_tx.send(BackgroundOutcome::SlavesProbed(timestamps));
+                let _ = outcome_tx.send(BackgroundOutcome::SlavesProbed {
+                    timestamps,
+                    sessions,
+                });
             });
         }
     }
@@ -947,6 +963,7 @@ async fn handle_background_outcome(
     media: &MediaPlayerService<Device>,
     tracer: &Tracer,
     lead_session: &mut Option<(String, u32)>,
+    local_slave_sessions: &mut HashMap<String, u32>,
 ) -> Result<(), Box<dyn Error>> {
     match outcome {
         BackgroundOutcome::Joined { lead, session } => {
@@ -958,8 +975,13 @@ async fn handle_background_outcome(
         BackgroundOutcome::JoinFailed { lead, error } => {
             tracer.info(&format!("jonction à {lead} impossible : {error}"));
         }
-        BackgroundOutcome::SlavesProbed(timestamps) => {
+        BackgroundOutcome::SlavesProbed {
+            timestamps,
+            sessions,
+        } => {
             media.handler().update_slave_timestamps(&timestamps);
+            local_slave_sessions.clear();
+            local_slave_sessions.extend(sessions);
             let snapshot = media.handler().zone_snapshot();
             emit_zone_changed(bus, media, tracer, &snapshot).await?;
         }
@@ -1068,6 +1090,7 @@ async fn handle_command(
     media_name: &str,
     options: &Options,
     lead_session: &mut Option<(String, u32)>,
+    local_slave_sessions: &mut HashMap<String, u32>,
     outcome_tx: &mpsc::UnboundedSender<BackgroundOutcome>,
 ) -> Result<bool, Box<dyn Error>> {
     let mut parts = line.split_whitespace();
@@ -1118,6 +1141,7 @@ async fn handle_command(
                 .map(|name| expand_name(name, media_name))
                 .collect::<Vec<_>>();
             let result = ZoneManagerHandler::create_zone(media.handler(), slaves).await?;
+            local_slave_sessions.clear();
             tracer.info(&format!(
                 "zone locale créée : zone={}, timestamp={}, esclaves={:?}",
                 result.0, result.1, result.2
@@ -1155,9 +1179,78 @@ async fn handle_command(
             }
             media.handler().reset_zone(short_token(16));
             let snapshot = media.handler().zone_snapshot();
+            local_slave_sessions.clear();
             emit_zone_changed(bus, media, tracer, &snapshot).await?;
         }
         Some("signal") => match parts.next() {
+            Some("slave-state") => {
+                let Some(state) = parts.next() else {
+                    tracer.info(
+                        "usage : signal slave-state <état> <url> [timestamp] [startTime] [currentPosition] [nextStream]",
+                    );
+                    return Ok(true);
+                };
+                let Some(url) = parts.next() else {
+                    tracer.info(
+                        "usage : signal slave-state <état> <url> [timestamp] [startTime] [currentPosition] [nextStream]",
+                    );
+                    return Ok(true);
+                };
+                let timestamp = match parts.next() {
+                    Some(value) => value.parse::<i32>().map_err(|error| {
+                        format!("timestamp SlaveState invalide : {value} ({error})")
+                    })?,
+                    None => unix_ms_i32(),
+                };
+                let start_time = match parts.next() {
+                    Some(value) => value.parse::<u64>().map_err(|error| {
+                        format!("startTime SlaveState invalide : {value} ({error})")
+                    })?,
+                    None => 0,
+                };
+                let current_position = match parts.next() {
+                    Some(value) => value.parse::<u64>().map_err(|error| {
+                        format!("currentPosition SlaveState invalide : {value} ({error})")
+                    })?,
+                    None => 0,
+                };
+                let next_stream = parts.next().unwrap_or("").to_owned();
+
+                if local_slave_sessions.is_empty() {
+                    tracer.info(
+                        "signal slave-state ignoré : aucune session ouverte vers un esclave local",
+                    );
+                } else {
+                    for (slave, session) in local_slave_sessions.iter() {
+                        let body = format!(
+                            "[{timestamp}, {state:?}, {url:?}, {start_time}, {current_position}, {next_stream:?}]"
+                        );
+                        tracer.outgoing_signal(
+                            &format!("{slave} (session {session})"),
+                            ZONE_MANAGER_INTERFACE,
+                            "SlaveState",
+                            "isstts",
+                            &body,
+                        );
+                        bus.emit_signal(
+                            MEDIA_PLAYER_PATH,
+                            ZONE_MANAGER_INTERFACE,
+                            "SlaveState",
+                            "isstts",
+                            &[
+                                Value::Int32(timestamp),
+                                Value::String(state.to_owned()),
+                                Value::String(url.to_owned()),
+                                Value::UInt64(start_time),
+                                Value::UInt64(current_position),
+                                Value::String(next_stream.clone()),
+                            ],
+                            Some(*session),
+                        )
+                        .await?;
+                    }
+                }
+            }
             Some("ready") => {
                 let latency = parts
                     .next()
@@ -1183,7 +1276,7 @@ async fn handle_command(
                     .await?;
             }
             other => tracer.info(&format!(
-                "signal inconnu : {} (attendu : ready [latence] ou out-of-data)",
+                "signal inconnu : {} (attendu : slave-state, ready [latence] ou out-of-data)",
                 other.unwrap_or("-")
             )),
         },
@@ -1212,6 +1305,10 @@ fn print_commands() {
     );
     println!("  create <ESCLAVE,...>        Crée une zone locale et envoie SetZoneLead");
     println!("  release                    Libère la zone locale ou distante");
+    println!(
+        "  signal slave-state <état> <url> [timestamp] [startTime] [currentPosition] [nextStream]"
+    );
+    println!("                             Envoie SlaveState aux esclaves de la zone locale");
     println!("  signal ready [LATENCE]     Émet PlayerReady");
     println!("  signal out-of-data         Émet SlaveOutOfData");
     println!("  mode slave|lead            Change l'interprétation de SetZoneLead");
@@ -1233,6 +1330,15 @@ fn print_state(media: &MediaPlayerService<Device>, options: &Options) {
         "  temps      : {}:{}",
         options.time_server_ip, options.time_server_port
     );
+}
+
+/// Horodatage courant en millisecondes depuis l'époque Unix, tronqué en `i32`
+/// comme les champs AllPlay.
+fn unix_ms_i32() -> i32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i32)
+        .unwrap_or(0)
 }
 
 /// Remplace les alias `demo` et `self` par le nom complet du serveur.

@@ -253,6 +253,8 @@ Pendant l'exécution, les commandes suivantes sont lues sur l'entrée standard :
                             tester la réaction du meneur à un autre esclave.
   create <ESCLAVE,...>      Crée une zone locale et tente SetZoneLead sur les esclaves
   release                   Quitte la zone locale ou distante
+  signal slave-state <état> <url> [timestamp] [startTime] [currentPosition] [nextStream]
+                            Envoie SlaveState aux esclaves de la zone locale
   signal ready [LATENCE]    Émet PlayerReady
   signal out-of-data        Émet SlaveOutOfData
   mode slave|lead           Change l'interprétation de SetZoneLead

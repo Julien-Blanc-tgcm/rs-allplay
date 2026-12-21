@@ -643,6 +643,7 @@ mod tests {
                 path: MEDIA_PLAYER_PATH.to_owned(),
                 interfaces: vec![interface.to_owned()],
             }],
+            metadata: Default::default(),
         }
     }
 

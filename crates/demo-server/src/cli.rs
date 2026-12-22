@@ -37,6 +37,11 @@ pub struct Options {
     pub instance: String,
     /// Identifiant de zone initial.
     pub zone_id: String,
+    /// Ports de session de l'endpoint média, dans l'ordre.
+    ///
+    /// Le premier port est celui de l'enregistrement et de l'annonce `About` ;
+    /// les suivants sont liés sur le même bus et exposent les mêmes objets.
+    pub media_ports: Vec<u16>,
     /// Enregistre aussi l'endpoint système (port de session 1000).
     pub system_endpoint: bool,
     /// Ports annexes écoutés pour observer les protocoles hors AllJoyn.
@@ -92,6 +97,7 @@ impl Options {
         let mut device_id = Uuid::new_v4().simple().to_string();
         let mut instance = short_token(9);
         let mut zone_id = short_token(16);
+        let mut media_ports = vec![1, 2, 3];
         let mut system_endpoint = true;
         let mut capture_ports = crate::capture::DEFAULT_PORTS.to_vec();
         let mut passive = false;
@@ -112,6 +118,10 @@ impl Options {
                 "--device-id" => device_id = next_value(&mut args, "--device-id")?,
                 "--instance" => instance = next_value(&mut args, "--instance")?,
                 "--zone-id" => zone_id = next_value(&mut args, "--zone-id")?,
+                "--media-ports" => {
+                    let value = next_value(&mut args, "--media-ports")?;
+                    media_ports = parse_media_ports(&value)?;
+                }
                 "--no-system" => system_endpoint = false,
                 "--capture-ports" => {
                     let value = next_value(&mut args, "--capture-ports")?;
@@ -152,7 +162,7 @@ impl Options {
         }
 
         // Les lecteurs réels utilisent un UUID avec tirets dans le nom de
-        // service (`net.allplay.MediaPlayer.i100da0cd-...`). Le routeur de
+        // service (`net.allplay.MediaPlayer.i<uuid-avec-tirets>`). Le routeur de
         // référence C++ les accepte ; le routeur `rs-alljoyn` les refuse
         // encore, d'où la possibilité de passer un identifiant compact.
         if !device_id
@@ -181,6 +191,7 @@ impl Options {
             device_id,
             instance,
             zone_id,
+            media_ports,
             system_endpoint,
             capture_ports,
             passive,
@@ -233,6 +244,9 @@ Options :
   --device-id <ID>          Identifiant de device stable (défaut : UUID aléatoire)
   --instance <SUFFIXE>      Suffixe d'instance du nom (défaut : aléatoire)
   --zone-id <ID>            Identifiant de zone initial (défaut : aléatoire)
+  --media-ports <LISTE>     Ports de session média à lier, séparés par des
+                            virgules, parmi 1,2,3 (défaut : 1,2,3 ; le premier
+                            est annoncé dans About)
   --no-system               Ne pas enregistrer l'endpoint système (port 1000)
   --capture-ports <LISTE>   Ports annexes écoutés en TCP et UDP (défaut : 2870,8080,8086,8087 ; « none » pour désactiver)
   --passive                 Ne rien rechercher et ne s'abonner à aucun signal : aucun lien sortant
@@ -248,9 +262,10 @@ Options :
 
 Pendant l'exécution, les commandes suivantes sont lues sur l'entrée standard :
   state                     Affiche l'état de zone local
-  join <MENEUR> [ESCLAVE]   Appelle CreateZone sur un meneur ; l'esclave annoncé
-                            est ce lecteur par défaut. Un second nom permet de
-                            tester la réaction du meneur à un autre esclave.
+  join <MENEUR> [ESCLAVES]  Appelle CreateZone sur un meneur ; l'esclave annoncé
+                            est ce lecteur par défaut. Un second argument, ou une
+                            liste séparée par des virgules, permet de tester la
+                            réaction du meneur à d'autres esclaves.
   create <ESCLAVE,...>      Crée une zone locale et tente SetZoneLead sur les esclaves
   release                   Quitte la zone locale ou distante
   signal slave-state <état> <url> [timestamp] [startTime] [currentPosition] [nextStream]
@@ -258,6 +273,8 @@ Pendant l'exécution, les commandes suivantes sont lues sur l'entrée standard :
   signal ready [LATENCE]    Émet PlayerReady
   signal out-of-data        Émet SlaveOutOfData
   mode slave|lead           Change l'interprétation de SetZoneLead
+  zone-lead-return <ENTIER|horloge>
+                            Force la valeur renvoyée par SetZoneLead
   help                      Affiche les commandes
   quit                      Quitte
 
@@ -272,6 +289,27 @@ where
 {
     args.next()
         .ok_or_else(|| format!("valeur manquante pour {option}"))
+}
+
+fn parse_media_ports(value: &str) -> Result<Vec<u16>, String> {
+    let mut ports = Vec::new();
+    for part in value.split(',') {
+        let port = part
+            .trim()
+            .parse::<u16>()
+            .map_err(|_| format!("port de session média invalide : {part}"))?;
+        if !(1..=3).contains(&port) {
+            return Err(format!("port de session média hors plage (1 à 3) : {port}"));
+        }
+        if ports.contains(&port) {
+            return Err(format!("port de session média en double : {port}"));
+        }
+        ports.push(port);
+    }
+    if ports.is_empty() {
+        return Err("liste de ports de session média vide".to_owned());
+    }
+    Ok(ports)
 }
 
 /// Génère un jeton alphanumérique court.
@@ -333,6 +371,16 @@ mod tests {
     fn system_endpoint_can_be_disabled() {
         let options = parse(&["--no-system"]);
         assert!(!options.system_endpoint);
+    }
+
+    #[test]
+    fn media_ports_default_to_all_three_and_can_be_restricted() {
+        assert_eq!(parse(&[]).media_ports, vec![1, 2, 3]);
+        assert_eq!(parse(&["--media-ports", "3"]).media_ports, vec![3]);
+        assert_eq!(parse(&["--media-ports", "1, 3"]).media_ports, vec![1, 3]);
+        assert!(Options::parse(["--media-ports".to_owned(), "4".to_owned()]).is_err());
+        assert!(Options::parse(["--media-ports".to_owned(), "2,2".to_owned()]).is_err());
+        assert!(Options::parse(["--media-ports".to_owned(), "x".to_owned()]).is_err());
     }
 
     #[test]

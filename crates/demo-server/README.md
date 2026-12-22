@@ -4,7 +4,8 @@ Lecteur AllPlay factice destiné à l'observation du protocole
 `net.allplay.ZoneManager`.
 
 Le binaire s'appuie sur `allplay-server-base` : il expose un endpoint média
-(port de session `1`) et un endpoint système (port `1000`), se fait découvrir
+(ports de session `1`, `2` et `3` par défaut, configurables avec
+`--media-ports`) et un endpoint système (port `1000`), se fait découvrir
 comme un lecteur AllPlay, puis trace tous les messages AllJoyn entrants. Il ne
 lit aucun fichier audio : les méthodes de lecture répondent succès et ne font
 que mettre à jour un état local.
@@ -41,6 +42,7 @@ Options principales :
 | `--device-id <ID>` | Identifiant de device stable ; un UUID est tiré par défaut |
 | `--instance <SUFFIXE>` | Suffixe d'instance du nom de service, non stable (doit commencer par une lettre) |
 | `--zone-id <ID>` | Identifiant de zone initial |
+| `--media-ports <LISTE>` | Ports de session média à lier, séparés par des virgules, parmi `1`, `2`, `3` (défaut : `1,2,3` ; le premier est annoncé dans `About`) |
 | `--no-system` | N'enregistre pas l'endpoint système |
 | `--join <MENEUR>` | Rejoint la zone d'un meneur dès le démarrage |
 | `--link <MENEUR>` | Ouvre un lien `ALL_NAMES` vers ce meneur pour propager notre nom |
@@ -57,14 +59,39 @@ le suffixe et l'identifiant de zone peuvent changer à chaque exécution.
 
 ```text
 state                     Affiche l'état de zone local
-join <MENEUR> [ESCLAVE]   Appelle CreateZone sur un meneur (ce lecteur = esclave par défaut)
+join <MENEUR> [ESCLAVES]  Appelle CreateZone sur un meneur (ce lecteur = esclave par défaut ; liste séparée par des virgules acceptée)
 create <ESCLAVE,...>      Crée une zone locale et envoie SetZoneLead
 release                   Libère la zone locale ou distante
+signal slave-state <état> <url> [timestamp] [startTime] [currentPosition] [nextStream]
+                          Envoie SlaveState aux esclaves de la zone locale
 signal ready [LATENCE]    Émet PlayerReady
 signal out-of-data        Émet SlaveOutOfData
+signal volume-changed <N> Émet org.alljoyn.Control.Volume.VolumeChanged aux esclaves locaux
+signal volume-mute <BOOL> Émet org.alljoyn.Control.Volume.MuteChanged
+signal volume-enabled <BOOL>
+                          Émet org.alljoyn.Control.Volume.EnabledChanged
+signal master-volume-changed <N>
+                          Émet net.allplay.MasterVolume.VolumeChanged
+signal master-local-ratio <CLÉ=RATIO,...>
+                          Émet net.allplay.MasterVolume.LocalRatioChanged
+signal master-mute <BOOL> Émet net.allplay.MasterVolume.MuteChanged
+signal master-enabled <BOOL>
+                          Émet net.allplay.MasterVolume.EnabledChanged
 mode slave|lead           Change l'interprétation de SetZoneLead
+zone-lead-return <ENTIER|horloge>
+                          Force la valeur renvoyée par SetZoneLead
 quit                      Quitte
 ```
+
+Les commandes `signal volume-*` et `signal master-*` n'émettent que sur les
+sessions de zone ouvertes vers des esclaves locaux (celles créées par
+`create`) ; sans esclave local, elles sont ignorées avec un message. Elles
+servent à observer la réaction d'un lecteur réel aux signaux de volume. Le
+`demo-server` n'implémente pas l'interface `net.allplay.MasterVolume` et ne
+l'annonce pas : les signaux `master-*` sont émis à titre d'essai.
+
+`--media-ports` permet de restreindre les ports média liés, par exemple `3`
+seul ou `2` seul, pour observer quels ports un pair tente de joindre.
 
 Les alias `demo` et `self` désignent le nom complet du serveur dans `join` et
 `create`. Le second argument optionnel de `join` sert au diagnostic : il permet
@@ -148,8 +175,11 @@ donnent le déroulé suivant.
   échoue, et n'appelle jamais l'esclave.
 * Une fois joignable, le meneur joint le port `2` de l'esclave, envoie
   `SetZoneLead(zoneId, timeServerIp, timeServerPort)`, joint aussi le port `1`,
-  appelle `GetPlayerInfo` et `Properties.GetAll("org.alljoyn.Control.Volume")`,
-  puis émet `OnZoneChanged` et `SlaveState` (toutes les 5 s).
+  appelle `GetPlayerInfo`, puis émet `OnZoneChanged` et `SlaveState` (toutes
+  les 5 s). Un relevé antérieur mentionnait en plus un
+  `Properties.GetAll("org.alljoyn.Control.Volume")` ; le test du 21/12 ne l'a
+  pas reproduit, ni avec un esclave factice ni dans le sens inverse (voir
+  [`docs/tests.md`](../../docs/tests.md), test 3).
 * Le `zoneInfo` renvoyé par `GetPlayerInfo` du meneur contient alors la table
   `a{si}` des esclaves ; celle de l'esclave contient le nom de son meneur.
 * Le meneur met en cache le nom unique de l'esclave : après la disparition d'un

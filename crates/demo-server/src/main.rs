@@ -28,11 +28,11 @@ use allplay_server_base::alljoyn::names::{
 };
 use allplay_server_base::alljoyn::{
     BusAttachment, BusError, HeaderField, Message, MessageType, SessionOptions, SessionPortEvent,
-    SessionPortReceiver, Value, HEADER_FIELD_INTERFACE, HEADER_FIELD_MEMBER, HEADER_FIELD_PATH,
-    HEADER_FIELD_SENDER,
+    SessionPortReceiver, SignatureType, Value, HEADER_FIELD_INTERFACE, HEADER_FIELD_MEMBER,
+    HEADER_FIELD_PATH, HEADER_FIELD_SENDER,
 };
 use allplay_server_base::allplay_client_base::constants::{
-    MCU_SYSTEM_PORT, MEDIA_PLAYER_PATH, MEDIA_PLAYER_PORT, MEDIA_PLAYER_SERVICE,
+    MCU_SYSTEM_PORT, MEDIA_PLAYER_PATH, MEDIA_PLAYER_PORT, MEDIA_PLAYER_SERVICE, VOLUME_INTERFACE,
     ZONE_MANAGER_INTERFACE,
 };
 use allplay_server_base::allplay_client_base::{MediaPlayerClient, ZoneManagerClient};
@@ -53,15 +53,10 @@ const DBUS_INTERFACE: &str = "org.freedesktop.DBus";
 const NAME_QUERY_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Préfixe des noms de service média AllPlay.
 const PLAYER_NAME_PREFIX: &str = "net.allplay.MediaPlayer.i";
-/// Ports de session supplémentaires exposés par un lecteur réel.
-///
-/// Le relevé d'introspection d'un lecteur AllPlay (`introspection/README.md`)
-/// montre les mêmes objets (`net.allplay.MediaPlayer`, `net.allplay.ZoneManager`)
-/// sur les ports de session 1, 2 et 3. Le meneur de zone ouvre sa session sur
-/// le port 2 pour joindre un esclave : si ce port n'est pas lié, le routeur
-/// répond `NO_SESSION` et `SetZoneLead` n'est jamais envoyé.
-const EXTRA_MEDIA_SESSION_PORTS: [u16; 2] = [2, 3];
-
+/// Interface de volume maître exposée par certains lecteurs réels.
+const MASTER_VOLUME_INTERFACE: &str = "net.allplay.MasterVolume";
+/// Interface standard des propriétés D-Bus.
+const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 /// Identifiant de device d'un meneur, extrait de son nom de service média.
 ///
 /// Un vrai esclave renvoie `leadPlayer` sous cette forme ; on la conserve donc
@@ -180,6 +175,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let system = SystemService::new(device.clone());
     let media_objects = MediaPlayerService::<Device>::alljoyn_object_descriptions();
     let system_objects = SystemService::<Device>::alljoyn_object_descriptions();
+    let primary_media_port = options.media_ports[0];
 
     // Annonce complète avant l'enregistrement : `register_service_objects`
     // émet sa propre annonce `About` (AppId + DefaultLanguage seulement) au
@@ -191,7 +187,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
         &media_bus,
         &options,
         &media_objects,
-        MEDIA_PLAYER_PORT,
+        primary_media_port,
         MEDIA_APP_NAME,
     )
     .await
@@ -199,34 +195,32 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
         tracer.info(&format!("annonce About initiale impossible : {error}"));
     }
 
-    let media_registration = media.register_alljoyn_as(&media_bus, &media_name).await?;
+    let media_registration = media_bus
+        .register_service_objects(&media_name, &media_objects, Some(primary_media_port))
+        .await?;
     let mut media_sessions = media_registration.sessions;
 
-    // Les objets sont liés au bus, pas au port de session : lier les ports 2 et
-    // 3 suffit à exposer le même endpoint média sur les trois ports du device
-    // réel.
-    let mut extra_two = None;
-    let mut extra_three = None;
-    for port in EXTRA_MEDIA_SESSION_PORTS {
+    // Les objets sont liés au bus, pas au port de session : lier les ports
+    // supplémentaires suffit à exposer le même endpoint média sur chacun.
+    let mut extras = Vec::new();
+    for port in options.media_ports.iter().skip(1).copied() {
         match media_bus
             .bind_session_port(port, SessionOptions::default())
             .await
         {
             Ok((bound, receiver)) => {
                 tracer.info(&format!(
-                    "port de session média {bound} lié (mêmes objets que le port {MEDIA_PLAYER_PORT})"
+                    "port de session média {bound} lié (mêmes objets que le port {primary_media_port})"
                 ));
-                match bound {
-                    2 => extra_two = Some(receiver),
-                    3 => extra_three = Some(receiver),
-                    _ => {}
-                }
+                extras.push((bound, receiver));
             }
             Err(error) => tracer.info(&format!(
                 "liaison du port de session média {port} impossible : {error}"
             )),
         }
     }
+    let mut extra_a = extras.pop();
+    let mut extra_b = extras.pop();
     // Le lien `ALL_NAMES` doit être établi avant l'annonce `About` : c'est lui
     // qui fait importer nos noms par le routeur du meneur, et donc qui permet
     // au meneur de recevoir cette annonce et de nous identifier. Sans lui, le
@@ -271,7 +265,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
             loop {
                 ticker.tick().await;
                 if let Err(error) =
-                    about::announce(&bus, &options, &objects, MEDIA_PLAYER_PORT, MEDIA_APP_NAME)
+                    about::announce(&bus, &options, &objects, primary_media_port, MEDIA_APP_NAME)
                         .await
                 {
                     tracer.info(&format!("annonce About périodique impossible : {error}"));
@@ -307,7 +301,8 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
     }
 
     tracer.info(&format!(
-        "endpoint média : {media_name} (port de session {MEDIA_PLAYER_PORT})"
+        "endpoint média : {media_name} (ports de session {:?}, annonce sur {primary_media_port})",
+        options.media_ports
     ));
     if system_sessions.is_some() {
         tracer.info(&format!(
@@ -385,7 +380,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
         &media_bus,
         &options,
         &media_objects,
-        MEDIA_PLAYER_PORT,
+        primary_media_port,
         MEDIA_APP_NAME,
     )
     .await
@@ -419,6 +414,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
         let device_task = device.clone();
         let tracer_task = tracer.clone();
         let our_name = our_slave_name.clone();
+        let slaves = vec![our_name.clone()];
         let outcome_tx = outcome_tx.clone();
         tracer.info(&format!(
             "jonction initiale à {lead} lancée en tâche de fond"
@@ -430,7 +426,7 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
                 &tracer_task,
                 &lead,
                 &our_name,
-                &our_name,
+                &slaves,
             )
             .await
             {
@@ -530,11 +526,11 @@ async fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     .expect("session système associée au bus système");
                 handle_session_event(event?, bus, &tracer, "système").await?;
             }
-            event = recv_optional_session(extra_two.as_mut()) => {
-                handle_session_event(event?, &media_bus, &tracer, "média (port 2)").await?;
+            event = recv_extra_session(extra_a.as_mut()) => {
+                handle_session_event(event?, &media_bus, &tracer, "média (port supplémentaire)").await?;
             }
-            event = recv_optional_session(extra_three.as_mut()) => {
-                handle_session_event(event?, &media_bus, &tracer, "média (port 3)").await?;
+            event = recv_extra_session(extra_b.as_mut()) => {
+                handle_session_event(event?, &media_bus, &tracer, "média (port supplémentaire)").await?;
             }
             Some(event) = event_rx.recv() => {
                 handle_device_event(event, &media_bus, &media, &tracer, &options, &outcome_tx).await?;
@@ -601,6 +597,7 @@ fn print_banner(media_name: &str, system_name: &str, options: &Options) {
     println!("  nom affiché      : {}", options.display_name);
     println!("  deviceId         : {}", options.device_id);
     println!("  service média    : {media_name}");
+    println!("  ports média      : {:?}", options.media_ports);
     if options.system_endpoint {
         println!("  service système  : {system_name}");
     }
@@ -613,26 +610,30 @@ fn print_banner(media_name: &str, system_name: &str, options: &Options) {
     println!();
 }
 
-/// Installe les filtres de signaux de zone.
+/// Installe les filtres de signaux de zone et de volume.
 ///
 /// Les signaux émis dans une session sont relayés aux membres de cette
-/// session. Les filtres restent utiles pour les signaux hors session.
+/// session. Les filtres restent utiles pour les signaux hors session et
+/// déterminent aussi quels signaux le routeur relaie jusqu'à ce client.
 async fn subscribe_zone_signals(bus: &BusAttachment, tracer: &Tracer) {
-    for member in [
-        "EnabledChanged",
-        "OnZoneChanged",
-        "PlayerReady",
-        "SlaveOutOfData",
-        "SlaveState",
-    ] {
+    let filters = [
+        (ZONE_MANAGER_INTERFACE, "EnabledChanged"),
+        (ZONE_MANAGER_INTERFACE, "OnZoneChanged"),
+        (ZONE_MANAGER_INTERFACE, "PlayerReady"),
+        (ZONE_MANAGER_INTERFACE, "SlaveOutOfData"),
+        (ZONE_MANAGER_INTERFACE, "SlaveState"),
+        (VOLUME_INTERFACE, "EnabledChanged"),
+        (VOLUME_INTERFACE, "MuteChanged"),
+        (VOLUME_INTERFACE, "VolumeChanged"),
+        (MASTER_VOLUME_INTERFACE, "EnabledChanged"),
+        (MASTER_VOLUME_INTERFACE, "LocalRatioChanged"),
+        (MASTER_VOLUME_INTERFACE, "MuteChanged"),
+        (MASTER_VOLUME_INTERFACE, "VolumeChanged"),
+        (PROPERTIES_INTERFACE, "PropertiesChanged"),
+    ];
+    for (interface, member) in filters {
         match bus
-            .subscribe_signal(
-                None,
-                MEDIA_PLAYER_PATH,
-                ZONE_MANAGER_INTERFACE,
-                member,
-                None,
-            )
+            .subscribe_signal(None, MEDIA_PLAYER_PATH, interface, member, None)
             .await
         {
             Ok(_receiver) => {
@@ -640,7 +641,7 @@ async fn subscribe_zone_signals(bus: &BusAttachment, tracer: &Tracer) {
                 // Le filtre reste installé sur le bus jusqu'à la déconnexion.
             }
             Err(error) => tracer.info(&format!(
-                "filtre de signal {ZONE_MANAGER_INTERFACE}.{member} non installé : {error}"
+                "filtre de signal {interface}.{member} non installé : {error}"
             )),
         }
     }
@@ -690,8 +691,9 @@ async fn join_zone(
     tracer: &Tracer,
     lead: &str,
     our_name: &str,
-    slave_name: &str,
+    slave_names: &[String],
 ) -> Result<u32, Box<dyn Error>> {
+    let our_slave = slave_names.iter().any(|name| name == our_name);
     tracer.info(&format!("session vers le meneur {lead}"));
     // Au démarrage, le nom du meneur relayé par le routeur n'est pas encore
     // importé : `JoinSession` répond alors `UNJOINABLE_SESSION` (disposition 4).
@@ -760,15 +762,15 @@ async fn join_zone(
             ZONE_MANAGER_INTERFACE,
             "CreateZone",
             "as",
-            &format!("{slave_name:?}"),
+            &format!("{slave_names:?}"),
         );
 
-        match zone_client.create_zone(vec![slave_name.to_owned()]).await {
+        match zone_client.create_zone(slave_names.to_vec()).await {
             Ok((zone_id, timestamp, slaves)) => {
                 tracer.info(&format!(
                     "CreateZone sur {lead} -> zone={zone_id}, timestamp={timestamp}, esclaves={slaves:?} (tentative {attempt})"
                 ));
-                if slave_name == our_name {
+                if our_slave {
                     let own_timestamp = slaves.get(our_name).copied().unwrap_or(timestamp);
                     let lead_id = lead_device_id(lead);
                     device.begin_remote_zone(zone_id, lead_id, own_timestamp);
@@ -781,16 +783,8 @@ async fn join_zone(
                 ));
                 last_error = Some(error);
 
-                if let Some(new_session) = wait_for_new_zone(
-                    bus,
-                    tracer,
-                    lead,
-                    &initial_zone,
-                    device,
-                    our_name,
-                    slave_name,
-                )
-                .await
+                if let Some(new_session) =
+                    wait_for_new_zone(bus, tracer, lead, &initial_zone, device, our_slave).await
                 {
                     let _ = bus.leave_session(session).await;
                     return Ok(new_session);
@@ -819,8 +813,7 @@ async fn wait_for_new_zone(
     lead: &str,
     initial_zone: &str,
     device: &Device,
-    our_name: &str,
-    slave_name: &str,
+    our_slave: bool,
 ) -> Option<u32> {
     for attempt in 0..30 {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -842,7 +835,7 @@ async fn wait_for_new_zone(
                     zone.timestamp,
                     f64::from(attempt + 1) * 0.5
                 ));
-                if slave_name == our_name {
+                if our_slave {
                     device.begin_remote_zone(zone.zone_id, lead_device_id(lead), 0);
                 }
                 return Some(session);
@@ -1069,6 +1062,17 @@ async fn recv_optional_session(
     }
 }
 
+/// Reçoit un événement d'un port média supplémentaire, ou attend indéfiniment
+/// si ce port n'est pas lié.
+async fn recv_extra_session(
+    extra: Option<&mut (u16, SessionPortReceiver<'_>)>,
+) -> Result<SessionPortEvent, BusError> {
+    match extra {
+        Some((_, receiver)) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Reçoit un message du bus système, ou attend indéfiniment si l'endpoint
 /// système est désactivé.
 async fn recv_optional_message(
@@ -1105,23 +1109,30 @@ async fn handle_command(
                 .map_err(|error| -> Box<dyn Error> { error.into() })?;
             let lead = expand_name(lead, media_name);
             let our_slave = options.media_service_base();
-            let slave = parts
+            let slaves = parts
                 .next()
-                .map(|name| match name {
-                    "demo" | "self" => our_slave.clone(),
-                    other => expand_name(other, media_name),
+                .map(|value| {
+                    value
+                        .split(',')
+                        .filter(|name| !name.is_empty())
+                        .map(|name| match name {
+                            "demo" | "self" => our_slave.clone(),
+                            other => expand_name(other, media_name),
+                        })
+                        .collect::<Vec<_>>()
                 })
-                .unwrap_or_else(|| our_slave.clone());
+                .filter(|names| !names.is_empty())
+                .unwrap_or_else(|| vec![our_slave.clone()]);
             let bus_task = Arc::clone(bus);
             let device = media.handler().clone();
             let tracer_task = tracer.clone();
             let our_name = our_slave;
             let outcome_tx = outcome_tx.clone();
             tracer.info(&format!(
-                "jonction à {lead} lancée en tâche de fond (esclave annoncé : {slave})"
+                "jonction à {lead} lancée en tâche de fond (esclaves annoncés : {slaves:?})"
             ));
             tokio::spawn(async move {
-                match join_zone(&bus_task, &device, &tracer_task, &lead, &our_name, &slave).await {
+                match join_zone(&bus_task, &device, &tracer_task, &lead, &our_name, &slaves).await {
                     Ok(session) => {
                         let _ = outcome_tx.send(BackgroundOutcome::Joined { lead, session });
                     }
@@ -1251,6 +1262,160 @@ async fn handle_command(
                     }
                 }
             }
+            Some("volume-changed") => match parts.next().and_then(|v| v.parse::<i16>().ok()) {
+                Some(volume) => {
+                    emit_signal_to_local_slaves(
+                        bus,
+                        tracer,
+                        local_slave_sessions,
+                        LocalSignal {
+                            interface: VOLUME_INTERFACE,
+                            member: "VolumeChanged",
+                            signature: "n",
+                            body: format!("[{volume}]"),
+                        },
+                        &[Value::Int16(volume)],
+                    )
+                    .await?;
+                }
+                None => tracer.info("usage : signal volume-changed <ENTIER>"),
+            },
+            Some("volume-mute") => match parts.next().and_then(parse_bool) {
+                Some(muted) => {
+                    emit_signal_to_local_slaves(
+                        bus,
+                        tracer,
+                        local_slave_sessions,
+                        LocalSignal {
+                            interface: VOLUME_INTERFACE,
+                            member: "MuteChanged",
+                            signature: "b",
+                            body: format!("[{muted}]"),
+                        },
+                        &[Value::Boolean(muted)],
+                    )
+                    .await?;
+                }
+                None => tracer.info("usage : signal volume-mute <true|false>"),
+            },
+            Some("volume-enabled") => match parts.next().and_then(parse_bool) {
+                Some(enabled) => {
+                    emit_signal_to_local_slaves(
+                        bus,
+                        tracer,
+                        local_slave_sessions,
+                        LocalSignal {
+                            interface: VOLUME_INTERFACE,
+                            member: "EnabledChanged",
+                            signature: "b",
+                            body: format!("[{enabled}]"),
+                        },
+                        &[Value::Boolean(enabled)],
+                    )
+                    .await?;
+                }
+                None => tracer.info("usage : signal volume-enabled <true|false>"),
+            },
+            Some("master-volume-changed") => {
+                match parts.next().and_then(|v| v.parse::<i16>().ok()) {
+                    Some(volume) => {
+                        emit_signal_to_local_slaves(
+                            bus,
+                            tracer,
+                            local_slave_sessions,
+                            LocalSignal {
+                                interface: MASTER_VOLUME_INTERFACE,
+                                member: "VolumeChanged",
+                                signature: "n",
+                                body: format!("[{volume}]"),
+                            },
+                            &[Value::Int16(volume)],
+                        )
+                        .await?;
+                    }
+                    None => tracer.info("usage : signal master-volume-changed <ENTIER>"),
+                }
+            }
+            Some("master-local-ratio") => match parts.next() {
+                Some(spec) => match parse_ratios(spec) {
+                    Some(entries) => {
+                        let body = format!(
+                            "{{{}}}",
+                            entries
+                                .iter()
+                                .map(|(name, ratio)| format!("{name:?}: {ratio}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        let values = entries
+                            .into_iter()
+                            .map(|(name, ratio)| {
+                                Value::DictEntry(
+                                    Box::new(Value::String(name)),
+                                    Box::new(Value::Double(ratio)),
+                                )
+                            })
+                            .collect();
+                        emit_signal_to_local_slaves(
+                            bus,
+                            tracer,
+                            local_slave_sessions,
+                            LocalSignal {
+                                interface: MASTER_VOLUME_INTERFACE,
+                                member: "LocalRatioChanged",
+                                signature: "a{sd}",
+                                body,
+                            },
+                            &[Value::Array {
+                                element_type: SignatureType::DictEntry(
+                                    Box::new(SignatureType::String),
+                                    Box::new(SignatureType::Double),
+                                ),
+                                values,
+                            }],
+                        )
+                        .await?;
+                    }
+                    None => tracer.info("usage : signal master-local-ratio <CLÉ=RATIO,...>"),
+                },
+                None => tracer.info("usage : signal master-local-ratio <CLÉ=RATIO,...>"),
+            },
+            Some("master-mute") => match parts.next().and_then(parse_bool) {
+                Some(muted) => {
+                    emit_signal_to_local_slaves(
+                        bus,
+                        tracer,
+                        local_slave_sessions,
+                        LocalSignal {
+                            interface: MASTER_VOLUME_INTERFACE,
+                            member: "MuteChanged",
+                            signature: "b",
+                            body: format!("[{muted}]"),
+                        },
+                        &[Value::Boolean(muted)],
+                    )
+                    .await?;
+                }
+                None => tracer.info("usage : signal master-mute <true|false>"),
+            },
+            Some("master-enabled") => match parts.next().and_then(parse_bool) {
+                Some(enabled) => {
+                    emit_signal_to_local_slaves(
+                        bus,
+                        tracer,
+                        local_slave_sessions,
+                        LocalSignal {
+                            interface: MASTER_VOLUME_INTERFACE,
+                            member: "EnabledChanged",
+                            signature: "b",
+                            body: format!("[{enabled}]"),
+                        },
+                        &[Value::Boolean(enabled)],
+                    )
+                    .await?;
+                }
+                None => tracer.info("usage : signal master-enabled <true|false>"),
+            },
             Some("ready") => {
                 let latency = parts
                     .next()
@@ -1276,9 +1441,27 @@ async fn handle_command(
                     .await?;
             }
             other => tracer.info(&format!(
-                "signal inconnu : {} (attendu : slave-state, ready [latence] ou out-of-data)",
+                "signal inconnu : {} (attendu : slave-state, volume-changed, volume-mute, volume-enabled, master-volume-changed, master-local-ratio, master-mute, master-enabled, ready ou out-of-data)",
                 other.unwrap_or("-")
             )),
+        },
+        Some("zone-lead-return") => match parts.next() {
+            Some("horloge") | Some("clock") => {
+                media.handler().set_zone_lead_return(None);
+                tracer.info("SetZoneLead renverra l'horloge courante");
+            }
+            Some(value) => match value.parse::<i32>() {
+                Ok(timestamp) => {
+                    media.handler().set_zone_lead_return(Some(timestamp));
+                    tracer.info(&format!(
+                        "SetZoneLead renverra la valeur forcée {timestamp}"
+                    ));
+                }
+                Err(error) => {
+                    tracer.info(&format!("valeur SetZoneLead invalide : {value} ({error})"));
+                }
+            },
+            None => tracer.info("usage : zone-lead-return <ENTIER|horloge>"),
         },
         Some("mode") => match parts.next() {
             Some("slave") => {
@@ -1297,11 +1480,78 @@ async fn handle_command(
     Ok(true)
 }
 
+/// Description d'un signal à émettre vers les esclaves locaux.
+struct LocalSignal<'a> {
+    interface: &'a str,
+    member: &'a str,
+    signature: &'a str,
+    body: String,
+}
+
+async fn emit_signal_to_local_slaves(
+    bus: &BusAttachment,
+    tracer: &Tracer,
+    local_slave_sessions: &HashMap<String, u32>,
+    signal: LocalSignal<'_>,
+    arguments: &[Value],
+) -> Result<(), BusError> {
+    if local_slave_sessions.is_empty() {
+        tracer.info(&format!(
+            "signal {}.{} ignoré : aucune session ouverte vers un esclave local",
+            signal.interface, signal.member
+        ));
+        return Ok(());
+    }
+    for (slave, session) in local_slave_sessions {
+        tracer.outgoing_signal(
+            &format!("{slave} (session {session})"),
+            signal.interface,
+            signal.member,
+            signal.signature,
+            &signal.body,
+        );
+        bus.emit_signal(
+            MEDIA_PLAYER_PATH,
+            signal.interface,
+            signal.member,
+            signal.signature,
+            arguments,
+            Some(*session),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value {
+        "true" | "1" | "oui" | "on" => Some(true),
+        "false" | "0" | "non" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_ratios(spec: &str) -> Option<Vec<(String, f64)>> {
+    let mut entries = Vec::new();
+    for part in spec.split(',').filter(|part| !part.is_empty()) {
+        let (name, value) = part.split_once('=')?;
+        if name.is_empty() {
+            return None;
+        }
+        entries.push((name.to_owned(), value.parse::<f64>().ok()?));
+    }
+    if entries.is_empty() {
+        None
+    } else {
+        Some(entries)
+    }
+}
+
 fn print_commands() {
     println!("Commandes :");
     println!("  state                      Affiche l'état de zone local");
     println!(
-        "  join <MENEUR> [ESCLAVE]     Appelle CreateZone sur un meneur (ce lecteur = esclave par défaut)"
+        "  join <MENEUR> [ESCLAVES]    Appelle CreateZone sur un meneur (ce lecteur = esclave par défaut, liste par virgules acceptée)"
     );
     println!("  create <ESCLAVE,...>        Crée une zone locale et envoie SetZoneLead");
     println!("  release                    Libère la zone locale ou distante");
@@ -1311,7 +1561,22 @@ fn print_commands() {
     println!("                             Envoie SlaveState aux esclaves de la zone locale");
     println!("  signal ready [LATENCE]     Émet PlayerReady");
     println!("  signal out-of-data         Émet SlaveOutOfData");
+    println!(
+        "  signal volume-changed <N>  Émet org.alljoyn.Control.Volume.VolumeChanged aux esclaves"
+    );
+    println!("  signal volume-mute <bool>  Émet org.alljoyn.Control.Volume.MuteChanged");
+    println!("  signal volume-enabled <bool>");
+    println!("                             Émet org.alljoyn.Control.Volume.EnabledChanged");
+    println!("  signal master-volume-changed <N>");
+    println!("                             Émet net.allplay.MasterVolume.VolumeChanged");
+    println!("  signal master-local-ratio <CLÉ=RATIO,...>");
+    println!("                             Émet net.allplay.MasterVolume.LocalRatioChanged");
+    println!("  signal master-mute <bool>  Émet net.allplay.MasterVolume.MuteChanged");
+    println!("  signal master-enabled <bool>");
+    println!("                             Émet net.allplay.MasterVolume.EnabledChanged");
     println!("  mode slave|lead            Change l'interprétation de SetZoneLead");
+    println!("  zone-lead-return <ENTIER|horloge>");
+    println!("                             Force la valeur renvoyée par SetZoneLead");
     println!("  quit                       Quitte");
 }
 
@@ -1326,6 +1591,10 @@ fn print_state(media: &MediaPlayerService<Device>, options: &Options) {
     println!("  rôle       : {:?}", snapshot.role);
     println!("  esclaves   : {:?}", snapshot.slaves);
     println!("  SetZoneLead: {:?}", media.handler().zone_lead_mode());
+    match media.handler().zone_lead_return() {
+        Some(value) => println!("  retour     : {value} (forcé)"),
+        None => println!("  retour     : horloge courante"),
+    }
     println!(
         "  temps      : {}:{}",
         options.time_server_ip, options.time_server_port

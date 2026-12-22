@@ -100,6 +100,8 @@ struct DeviceState {
     current_sender: Option<String>,
     resolved_sender: Option<String>,
     set_zone_lead_mode: SetZoneLeadMode,
+    /// Valeur forcée renvoyée par `SetZoneLead` ; `None` utilise l'horloge.
+    zone_lead_return: Option<i32>,
 }
 
 impl DeviceState {
@@ -119,6 +121,7 @@ impl DeviceState {
             current_sender: None,
             resolved_sender: None,
             set_zone_lead_mode,
+            zone_lead_return: None,
         }
     }
 }
@@ -254,6 +257,17 @@ impl Device {
     /// Interprétation courante de `SetZoneLead`.
     pub fn zone_lead_mode(&self) -> SetZoneLeadMode {
         self.lock().set_zone_lead_mode
+    }
+
+    /// Force la valeur renvoyée par `SetZoneLead` (et retenue comme
+    /// horodatage local). `None` rétablit l'horloge courante.
+    pub fn set_zone_lead_return(&self, value: Option<i32>) {
+        self.lock().zone_lead_return = value;
+    }
+
+    /// Valeur forcée de `SetZoneLead`, si elle est définie.
+    pub fn zone_lead_return(&self) -> Option<i32> {
+        self.lock().zone_lead_return
     }
 
     /// Horodatage courant, en millisecondes depuis l'époque Unix, tronqué en
@@ -497,7 +511,9 @@ impl ZoneManagerHandler for Device {
         time_server_ip: String,
         time_server_port: u16,
     ) -> HandlerResult<i32> {
-        let timestamp = self.now_timestamp();
+        let timestamp = self
+            .zone_lead_return()
+            .unwrap_or_else(|| self.now_timestamp());
         let mode = self.zone_lead_mode();
         let (sender, resolved) = {
             let state = self.lock();
@@ -521,7 +537,7 @@ impl ZoneManagerHandler for Device {
         self.inner.tracer.handler(
             "ZoneManager.SetZoneLead",
             &format!(
-                "zone={zone_id}, serveur_de_temps={time_server_ip}:{time_server_port}, mode={mode:?}, appelant={sender:?}, meneur_résolu={resolved:?}"
+                "zone={zone_id}, serveur_de_temps={time_server_ip}:{time_server_port}, mode={mode:?}, appelant={sender:?}, meneur_résolu={resolved:?}, retour={timestamp}"
             ),
         );
         Ok(timestamp)

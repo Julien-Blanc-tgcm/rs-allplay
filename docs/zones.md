@@ -10,14 +10,18 @@ et ne doivent pas être modifiées pour faire passer du code.
 
 ## Acteurs et noms
 
-Un lecteur AllPlay expose un endpoint média sur le port de session `1` :
+Un lecteur AllPlay expose un endpoint média sur le port de session `1` (le
+device réel observé expose les mêmes objets sur les ports `1`, `2` et `3`) :
 
 - nom bien connu complet :
   `net.allplay.MediaPlayer.i<deviceId>.<instance>` ;
 - alias `.quiet` du même nom ;
-- objet `/net/allplay/MediaPlayer` portant les interfaces
+- objet `/net/allplay/MediaPlayer` portant au minimum les interfaces
   `net.allplay.MediaPlayer`, `net.allplay.ZoneManager`, `net.allplay.MCU` et
-  `org.alljoyn.Control.Volume` ;
+  `org.alljoyn.Control.Volume` ; selon les lecteurs, `net.allplay.MasterVolume`,
+  `net.allplay.InputSelector` et `net.allplay.Notification` peuvent s'y
+  ajouter (relevé du 21/12 : quatre interfaces média sur un lecteur, sept sur
+  un autre, plus `/net/allplay/MediaPlayer/Playlist` sur ce dernier) ;
 - objet `/About` (`org.alljoyn.About`) dans l'annonce.
 
 Le **nom de base** `net.allplay.MediaPlayer.i<deviceId>` (sans `.instance`)
@@ -37,7 +41,7 @@ esclave                                   meneur
    |<---------- SetZoneLead(zoneId, ip, q) ---|
    |<---------- JoinSession(port 1) ----------|   session de contrôle
    |<---------- GetPlayerInfo ----------------|
-   |<---------- Properties.GetAll(Volume) ----|
+   |<---------- Properties.GetAll(Volume) ----|   relevé antérieur, non reproduit au test 3
    |<---------- OnZoneChanged (lien) ---------|
    |<---------- SlaveState (toutes les 5 s) --|
 ```
@@ -73,10 +77,17 @@ certains signaux de zone (voir plus bas).
 
 Appelé sur le meneur avec la liste des **noms de base** des esclaves.
 
-- Esclave joignable : réponse en quelques centaines de millisecondes ; le
-  dictionnaire `a{si}` associe le nom de base à une valeur entière non nulle.
-- Esclave injoignable : réponse au bout d'environ **10 secondes**, avec la
-  valeur `0` pour cet esclave.
+- Esclave joignable : dans les essais du 21/12, réponse en ~5,2 s (le meneur
+  ouvre la session de zone environ 5 s après l'appel) ; le dictionnaire
+  `a{si}` associe le nom de base à la valeur renvoyée par le `SetZoneLead` de
+  l'esclave. Un relevé antérieur indiquait une réponse en moins de deux
+  secondes.
+- Échec : si un esclave renvoie `-1` ou reste injoignable, toute la zone est
+  annulée. Le meneur ferme les sessions de zone de tous les membres, émet
+  `OnZoneChanged` avec une carte vide et renvoie `-1` pour **tous** les
+  esclaves de `a{si}`, même ceux qui avaient réussi ; l'identifiant de zone
+  final diffère alors de celui envoyé à `SetZoneLead`. Un esclave injoignable
+  porte la durée totale à environ 10 s (voir « Sessions et erreurs »).
 
 Le meneur résout ensuite le nom complet de l'esclave à partir de son annonce
 `About` (`DeviceId`), puis établit les sessions décrites ci-dessous.
@@ -100,7 +111,17 @@ refusé (`Unknown sender`).
 Juste après, le meneur joint aussi le **port `1`** de l'esclave et appelle :
 
 - `GetPlayerInfo` sur la session du port `2` puis sur celle du port `1` ;
-- `org.freedesktop.DBus.Properties.GetAll("org.alljoyn.Control.Volume")`.
+- `org.freedesktop.DBus.Properties.GetAll("org.alljoyn.Control.Volume")`
+  dans un relevé antérieur avec deux lecteurs réels. Ce `GetAll` n'a pas été
+  reproduit au test 3 du 21/12, ni avec un esclave factice face à un meneur
+  réel, ni avec un meneur factice face à un vrai esclave (voir « Signaux de
+  volume » ci-dessous).
+
+Le port `3` n'intervient pas dans cette séquence de création de zone : un
+esclave factice limité au port `3` échoue (`CreateZone = -1`, sans session
+reçue sur le port `3`), tandis qu'un esclave limité au port `2` suffit pour
+`SetZoneLead`, `OnZoneChanged` et les deux `GetPlayerInfo` (voir
+[`docs/tests.md`](tests.md), test 4). Son rôle éventuel reste inconnu.
 
 ### 4. Signaux émis par le meneur
 
@@ -109,11 +130,20 @@ Juste après, le meneur joint aussi le **port `1`** de l'esclave et appelle :
 | `net.allplay.ZoneManager.OnZoneChanged` | session du lien `ALL_NAMES` | à la création / au changement |
 | `net.allplay.ZoneManager.SlaveState` | session du port `2` | toutes les 5 s |
 | `net.allplay.MediaPlayer.PlayStateChanged` | session du lien `ALL_NAMES` | sur changement |
-| `net.allplay.MasterVolume.VolumeChanged` | session du lien `ALL_NAMES` | sur changement |
-| `net.allplay.MasterVolume.LocalRatioChanged` | session du lien `ALL_NAMES` | sur changement |
+| `net.allplay.MasterVolume.VolumeChanged` | session du lien `ALL_NAMES` | sur changement (relevé antérieur) |
+| `net.allplay.MasterVolume.LocalRatioChanged` | session du lien `ALL_NAMES` | sur changement (relevé antérieur) |
 
 `OnZoneChanged` porte les mêmes champs que `CreateZone` : identifiant de zone,
 timestamp et dictionnaire des esclaves.
+
+Ces lignes proviennent d'un relevé antérieur avec deux lecteurs réels. Au test
+3 du 21/12, le meneur réel disponible n'a émis aucun signal
+`net.allplay.MasterVolume.*` ni aucun signal de volume vers la session de zone
+d'un esclave factice ; ses seuls signaux de volume observés étaient
+`org.alljoyn.Control.Volume.VolumeChanged` / `MuteChanged`, émis sur la session
+ouverte par le client abonné à ses propres changements de volume. Les signaux
+émis par un meneur factice vers un esclave réel ont été reçus au niveau session
+mais sans effet observable. Voir [`docs/tests.md`](tests.md), test 3.
 
 ### 5. `About` et `DeviceId`
 
@@ -383,7 +413,13 @@ change rien. Le cas `startTime = 0` ne suit donc pas la formule
 - État inconnu (`FOO`) : `Properties.Get PlayState` est appelé, mais aucune
   requête HTTP n'est émise et `PlayState` reste `STOPPED`.
 - Champ `nextStream` renseigné : aucune requête vers cette URL n'a été
-  observée ; seul le champ URL principal est utilisé.
+  observée ; seul le champ URL principal est utilisé. Le test 4 du 22/12 a
+  confirmé ce constat en `STOPPED`, `PAUSED`, `PLAY_SYNCHRONIZING` et
+  `PLAYING`, y compris avec une URL principale en `404`, une playlist vide
+  avec `ENDLIST` ou un segment en `404` : aucune requête `GET` vers
+  `nextStream` n'est émise. En revanche, dès que l'état n'est pas `STOPPED`,
+  le lecteur interroge `Properties.Get PlayState` et tente l'URL principale
+  même lorsqu'elle répond `404`.
 
 #### Playlist, segments et renouvellement
 
@@ -435,7 +471,8 @@ Déroulement observé :
    timestamp de zone `12` et un dictionnaire
    `{nom de base du lecteur factice: -1786863202}`. La valeur associée à
    l'esclave est donc un entier signé, ici négatif, et non le timestamp de
-   zone.
+   zone. Elle a été identifiée depuis comme la valeur renvoyée par le
+   `SetZoneLead` de l'esclave (voir ci-dessous).
 2. Le meneur ouvre aussitôt une session sur le port `2` du lecteur factice et
    envoie `SetZoneLead(zone, "192.0.2.102", 11123)`. L'IP annoncée est celle
    du meneur lui-même ; le port `11123` est le même que dans les essais
@@ -458,6 +495,76 @@ Déroulement observé :
    `STOPPED`, son volume est resté inchangé et son service média est resté
    stable.
 
+### Valeur de `a{si}` : retour de `SetZoneLead` (21/12)
+
+Essai dédié : avec un meneur réel arrêté et un `demo-server` comme esclave
+factice, la valeur renvoyée par le handler `SetZoneLead` du `demo-server` a été
+forcée successivement à `12345`, `-42`, `2000000000`, `-1`, `0` puis l'horloge
+courante (`zone-lead-return`).
+
+- Pour chaque valeur différente de `-1`, le `a{si}` de `OnZoneChanged` et de la
+  réponse `CreateZone` recopie exactement la valeur renvoyée par
+  `SetZoneLead` : entier `i32` signé, sans transformation, `0` compris.
+- Avec `-1`, le meneur ferme la session de zone du port `2` environ 30 ms
+  après, émet `OnZoneChanged` avec une carte vide (l'esclave est exclu) et
+  renvoie quand même `{esclave: -1}` dans la réponse `CreateZone`. Dans ce cas,
+  l'identifiant de zone passé à `SetZoneLead` diffère de celui annoncé dans
+  `OnZoneChanged`.
+- La valeur observée le 20/12 (`-1786863202`) était donc l'horloge en
+  millisecondes Unix du `demo-server`, tronquée en `i32`.
+- Le timestamp propre du meneur augmente de `1` à chaque `CreateZone` (`join`
+  comme `release`) et reste indépendant de `a{si}`.
+
+Le déroulé et les mesures figurent dans [`docs/tests.md`](tests.md), test 1.
+
+### Sessions et erreurs (21/12)
+
+Essais avec un meneur réel arrêté et des `demo-server` comme esclaves, sans
+lecture audio (détail et mesures dans [`docs/tests.md`](tests.md), test 2).
+
+- **Disparition brutale** (`kill -9` d'un esclave en cours de zone) : le
+  meneur conserve la zone, son timestamp et le `a{si}` d'origine au moins
+  30 s ; aucune éviction ni `OnZoneChanged` n'est observé.
+- **Relance** : avec le même suffixe d'instance de service, le meneur rouvre
+  une session sur le port `2` de l'esclave après ~9 s et reprend les
+  `SlaveState` toutes les ~5 s, sans renvoyer `SetZoneLead`, sans appeler
+  `GetPlayerInfo` et sans modifier `a{si}`. Avec un autre suffixe d'instance,
+  aucune tentative n'est observée pendant 30 s.
+- **Échec partiel** : avec deux esclaves dont un seul répond `-1`, le meneur
+  ferme les sessions de zone des deux, émet `OnZoneChanged` vide et renvoie
+  `-1` pour les deux. Un esclave injoignable parmi deux produit le même
+  résultat après ~10 s au total : le meneur contacte l'esclave joignable vers
+  5 s, puis abandonne environ 5 s plus tard.
+- Dans tous les cas d'échec, l'identifiant de zone passé à `SetZoneLead`
+  diffère de l'identifiant final ; le timestamp de zone est tout de même
+  incrémenté. Un `join` explicite sur un esclave déjà membre crée une nouvelle
+  zone qui remplace l'ancienne.
+
+### Signaux de volume (21/12)
+
+Essais sans lecture audio, dans les deux sens, avec un `demo-server` comme
+esclave factice face à un meneur réel puis comme meneur factice face à un vrai
+esclave (détail et mesures dans [`docs/tests.md`](tests.md), test 3).
+
+- **Meneur réel vers esclave factice** : pendant `CreateZone`, les
+  `SlaveState` et `release`, aucun `Properties.GetAll` / `Properties.Get` de
+  volume et aucun signal de volume vers la session de zone. Une annonce
+  temporaire de `net.allplay.MasterVolume` par l'esclave factice ne change
+  rien.
+- Les variations de volume du meneur réel lui-même émettent
+  `org.alljoyn.Control.Volume.VolumeChanged` et `MuteChanged` sur la session
+  ouverte par le client abonné, pas vers la session de zone d'un esclave.
+- **Meneur factice vers esclave réel** : les signaux
+  `org.alljoyn.Control.Volume.VolumeChanged`, `MuteChanged`,
+  `EnabledChanged`, ainsi que `net.allplay.MasterVolume.VolumeChanged`,
+  `LocalRatioChanged`, `MuteChanged` et `EnabledChanged`, sont reçus au niveau
+  session mais ne modifient ni le volume, ni le muet, ni l'état de lecture, ni
+  la zone de l'esclave réel.
+- Les deux lecteurs réels n'annoncent pas les mêmes interfaces : le meneur
+  disponible annonce quatre interfaces média, l'esclave sept (dont
+  `net.allplay.MasterVolume`). Le volume n'est donc pas établi comme contrat
+  de zone ; son éventuel rôle pendant une lecture réelle reste à tester.
+
 ### Points ouverts
 
 - Le déclencheur de la synchronisation temporelle est identifié pour `TIME`
@@ -467,9 +574,20 @@ Déroulement observé :
   inconnus : les deux formes ont été observées sur des `SetZoneLead`
   successifs du même lecteur arrêté.
 - La valeur retournée par `SetZoneLead` est `-1` en cas d'échec et un petit
-  entier croissant en cas de succès, qui semble être le timestamp local de
-  zone du lecteur (compteur incrémenté à chaque changement de zone, remis à
-  zéro au redémarrage). La sémantique exacte de ce compteur reste à confirmer.
+  entier croissant en cas de succès, qui est le timestamp local de zone du
+  lecteur (compteur incrémenté à chaque changement de zone, remis à zéro au
+  redémarrage). Elle est recopiée dans `a{si}` côté meneur. Le cas d'un
+  esclave en échec parmi plusieurs est établi : toute la zone échoue. Restent
+  à expliquer le changement d'identifiant de zone observé côté meneur en cas
+  d'échec, et le devenir d'un esclave disparu qui ne revient jamais.
+- Le meneur contacte les esclaves environ 5 s après `CreateZone` ; un esclave
+  injoignable ajoute environ 5 s avant l'abandon, et le retour d'un esclave
+  avec le même suffixe d'instance est pris en compte après ~9 s. Le mécanisme
+  exact de ces délais et le critère de réassociation (suffixe d'instance, nom
+  complet, `DeviceId`) restent à établir. Un relevé antérieur mentionnait la
+  valeur `0` pour un esclave injoignable ; nos essais avec un esclave absent
+  parmi deux renvoient `-1` pour tous. À rejouer avec un seul esclave
+  injoignable.
 - La finalité des compteurs `A` (local en µs) et `B` (commun en µs), du champ
   ASCII de 17 octets, et de la valeur `TIME` en ms (= `A / 1000`) n'est pas
   établie. Les essais de validation montrent que ces valeurs ne sont pas
@@ -489,8 +607,10 @@ Déroulement observé :
   playlist statique, le lecteur passe en `BUFFERING` à la fin du premier
   segment même si les segments suivants sont déjà téléchargés ; une fenêtre
   glissante permet de repasser ponctuellement en `PLAYING`.
-- Le champ `nextStream` n'a pas été utilisé dans nos essais ; sa sémantique
-  réelle reste inconnue.
+- Le champ `nextStream` n'a déclenché aucune requête HTTP dans nos essais,
+  même lorsque l'URL principale échoue ou que la playlist est vide ; sa
+  sémantique réelle reste inconnue (par exemple après une lecture réelle
+  terminée ou lors d'un changement d'élément).
 - Le cas `#EXT-X-PLAYLIST-TYPE:VOD` (segments 2 à 4 seulement) et le cas de
   `PLAYING` répété avec un nouveau `startTime` (position qui oscille autour de
   4,5 s) n'ont pas été expliqués.
@@ -498,6 +618,12 @@ Déroulement observé :
   cours de session ; les commandes doivent toujours réinterroger le
   propriétaire courant du nom. Une rotation rapide peut aussi être le signe
   d'un redémarrage en boucle du processus média.
+- Le volume n'est pas établi comme contrat de zone : aucun échange de volume
+  n'a été observé sans lecture, et les signaux de volume émis par un meneur
+  factice sont ignorés par l'esclave réel. Restent à tester le comportement
+  pendant une lecture réelle ou une synchronisation active, le rôle respectif
+  de `org.alljoyn.Control.Volume` et de `net.allplay.MasterVolume`, ainsi que
+  le cas d'un meneur qui annoncerait lui-même `MasterVolume`.
 
 ## Être meneur : ce qui est établi et ce qui manque
 
@@ -510,30 +636,31 @@ piloter un autre lecteur.
 
 | Brique | Établi | Manque |
 | --- | --- | --- |
-| Découverte et nommage | nom de base `net.allplay.MediaPlayer.i<deviceId>`, instance courante, port `2` pour la zone ; lien `ALL_NAMES` nécessaire pour joindre un pair | comportement en cas de rotation d'instance, de nom unique périmé ou de plusieurs lecteurs du même type ; rôle du port `3` |
-| `CreateZone` | prend une liste de noms de base, renvoie `(zoneId, timestamp, a{si})` ; le timestamp est un petit compteur local incrémenté à chaque changement de zone | sémantique de `a{si}` (entier signé, variable d'un essai à l'autre) ; règles d'échec partiel et délai d'expiration (~10 s) pour un esclave injoignable |
-| `SetZoneLead` | envoyé sur la session du port `2` avec l'IP du meneur et le port `11123` ; déclenche la synchronisation UDP même à l'arrêt ; renvoie `-1` en échec et un petit entier sinon | rôle réel de l'IP et du port `11123` (serveur de temps ? autre service ?) ; signification exacte de la valeur de retour |
+| Découverte et nommage | nom de base `net.allplay.MediaPlayer.i<deviceId>`, instance courante, port `2` pour la zone (nécessaire et suffisant pour `SetZoneLead` et `GetPlayerInfo`) ; lien `ALL_NAMES` nécessaire pour joindre un pair | comportement en cas de rotation d'instance, de nom unique périmé ou de plusieurs lecteurs du même type ; rôle du port `3` |
+| `CreateZone` | prend une liste de noms de base, renvoie `(zoneId, timestamp, a{si})` ; le timestamp est un petit compteur local incrémenté à chaque changement de zone ; `a{si}` recopie la valeur renvoyée par le `SetZoneLead` de chaque esclave ; un seul échec (`-1` ou injoignable) annule toute la zone (`-1` pour tous, `OnZoneChanged` vide, sessions fermées) | mécanisme des délais (~5 s avant contact, ~10 s au total pour un injoignable) ; origine du changement d'identifiant de zone en cas d'échec ; différence possible avec un relevé antérieur (`0` pour un esclave injoignable isolé) |
+| `SetZoneLead` | envoyé sur la session du port `2` avec l'IP du meneur et le port `11123` ; déclenche la synchronisation UDP même à l'arrêt ; renvoie `-1` en échec (le meneur ferme alors la session de zone) ou le timestamp local de zone de l'esclave, recopié dans `a{si}` | rôle réel de l'IP et du port `11123` (serveur de temps ? autre service ?) ; origine du changement d'identifiant de zone côté meneur en cas de `-1` |
 | Canaux de signalisation | session dédiée par esclave sur le port `2`, plus la session du lien `ALL_NAMES` utilisée pour diffuser `OnZoneChanged` et `SlaveState` | quand utiliser l'un ou l'autre canal ; fermeture et reprise des sessions ; comportement si un membre quitte la zone |
-| Signaux de zone | `OnZoneChanged(zone, timestamp, a{si})`, `SlaveState(timestamp, état, url, startTime, position, nextStream)`, `PlayerReady`, `SlaveOutOfData` | sémantique de `nextStream` ; cadence exacte et règle de comparaison des timestamps ; signaux de volume attendus d'un meneur |
+| Signaux de zone | `OnZoneChanged(zone, timestamp, a{si})`, `SlaveState(timestamp, état, url, startTime, position, nextStream)`, `PlayerReady`, `SlaveOutOfData` ; signaux de volume `org.alljoyn.Control.Volume.*` et `net.allplay.MasterVolume.*` émis par un meneur factice et acceptés au niveau session | sémantique de `nextStream` ; cadence exacte et règle de comparaison des timestamps ; rôle du volume dans la zone (aucun effet observé sans lecture) |
 | Horloge | requêtes UDP `TIME` et `T2ME` déclenchées par `SetZoneLead` ; champs `A` (µs local), `B` (µs commun), champ ASCII et jeton de 17 octets | rôle de `T2ME` face à `TIME` et condition du choix ; usage effectif de `A`, `B` et du champ ASCII ; corrélation avec `startTime` |
 | Playlist | format HLS, `EXT-X-TIMESTAMP`, `EXT-X-MEDIA-SEQUENCE`, `EXTINF`, `TARGETDURATION`, fenêtre glissante, `ENDLIST` provoque `STOPPED` | génération exacte (durée, alignement sur `startTime`), rythme de renouvellement, cause du `BUFFERING` en fin de premier segment, cas `VOD` |
 | Position | `position ≈ horloge du meneur - startTime` quand `startTime` est non nul ; `currentPosition` reflété en `PAUSED` seulement | cas `startTime = 0`, reprise après pause, `PLAYING` répété avec un nouveau `startTime` |
-| Cycle de vie | `release` puis `CreateZone([])` sur le meneur ; retour à `STOPPED` sans changement de volume | changement de meneur, perte et retour d'un esclave, reconnexion après redémarrage |
+| Cycle de vie | `release` puis `CreateZone([])` sur le meneur ; retour à `STOPPED` sans changement de volume ; un esclave disparu reste dans la zone au moins 30 s, et un retour avec le même suffixe d'instance rouvre la session du port `2` et reprend les `SlaveState` sans `SetZoneLead` | changement de meneur, éviction d'un esclave disparu qui ne revient pas, critère de réassociation, reconnexion après redémarrage |
 
 ### Ce qu'il manque à l'outillage local
 
-Le dépôt ne contient pas encore les briques nécessaires pour qu'un
-`demo-server` joue un meneur complet. Les campagnes du 20/12 s'appuient sur des
-scripts hors dépôt (`/tmp/playlist_http.py`, `/tmp/responder_campaign.py`,
-`/tmp/campaign.py`) :
+Le dépôt ne contient pas encore toutes les briques nécessaires pour qu'un
+`demo-server` joue un meneur complet. Il sait déjà émettre `SlaveState` et les
+signaux de volume (`signal slave-state`, `signal volume-*`, `signal
+master-*`), mais les campagnes du 20/12 s'appuient encore sur des scripts hors
+dépôt (`/tmp/playlist_http.py`, `/tmp/responder_campaign.py`,
+`/tmp/campaign.py`) pour :
 
 - un serveur HTTP de playlist et de segments, avec génération et
   renouvellement ;
 - un répondeur UDP `TIME`/`T2ME` avec horloge contrôlée ;
 - une boucle périodique de `SlaveState` avec horloge propre et timestamps
   croissants ;
-- la gestion des sessions d'esclaves (ouverture, fermeture, erreurs) et les
-  signaux de volume.
+- la gestion complète des sessions d'esclaves (ouverture, fermeture, erreurs).
 
 Tant que ces briques ne sont pas intégrées, un meneur factice n'est pas
 reproductible sans scripts externes.
@@ -547,20 +674,34 @@ lecteur se font volume à `0` et après relevé frais des noms de service.
    valeur renvoyée par le `SetZoneLead` du `demo-server` (constante connue,
    négative, grande, `-1`) et relever le `a{si}` de `OnZoneChanged`. But :
    vérifier si `a{si}` recopie la valeur de retour, un identifiant de session
-   ou un horodatage. Ce test ne touche pas à l'état audio.
+   ou un horodatage. Ce test ne touche pas à l'état audio. **Fait le 21/12** :
+   `a{si}` recopie exactement la valeur renvoyée par `SetZoneLead` ; `-1`
+   exclut l'esclave de `OnZoneChanged` et ferme la session de zone. Détail
+   dans [`docs/tests.md`](tests.md).
 2. **Sessions et erreurs** (sans lecture) : tuer le `demo-server` en cours de
    zone, le relancer avec une autre instance, puis avec la même. Relever les
    tentatives du meneur, la fermeture des sessions, les `OnZoneChanged` et le
    délai de reprise. But : documenter la gestion des membres absents.
+   **Fait le 21/12** : un esclave disparu n'est pas évincé immédiatement ; un
+   retour avec le même suffixe d'instance rouvre la session du port `2` sans
+   `SetZoneLead` ; un `-1` ou un esclave injoignable parmi plusieurs annule
+   toute la zone. Détail dans [`docs/tests.md`](tests.md), test 2.
 3. **Signaux de volume** (sans lecture) : avec un meneur réel et un esclave
    factice, relever les `Properties.GetAll` et les signaux de volume pendant
-   `CreateZone`, la lecture et `release`. Puis reproduire ces signaux depuis un
-   meneur factice vers un vrai esclave. But : savoir si le volume fait partie
-   du contrat de zone.
+   `CreateZone` et `release`, puis reproduire ces signaux depuis un meneur
+   factice vers un vrai esclave. But : savoir si le volume fait partie du
+   contrat de zone. **Fait le 21/12 sans lecture** : aucun `Properties.GetAll`
+   ni signal de volume de zone n'a été observé ; les signaux émis par le meneur
+   factice sont reçus par l'esclave réel mais sans effet sur son volume ou son
+   état. Un essai pendant une lecture réelle reste à faire. Détail dans
+   [`docs/tests.md`](tests.md), test 3.
 4. **`nextStream` et port `3`** (sans lecture) : envoyer un `nextStream` non
    vide pointant vers une URL distincte et observer les requêtes HTTP ; faire
    accepter au `demo-server` le port `3` seulement. But : établir l'usage de
-   `nextStream` et du port `3`.
+   `nextStream` et du port `3`. **Fait le 22/12 sans lecture** : `nextStream`
+   n'a déclenché aucune requête HTTP dans les états testés ; limité au port
+   `3`, le `demo-server` échoue en `CreateZone = -1`, alors que le port `2`
+   seul suffit. Détail dans [`docs/tests.md`](tests.md), test 4.
 5. **Horloge et `TIME`/`T2ME`** (lecture réelle, volume `0`) : relever de façon
    passive `A`, `B`, `TIME`, `startTime` et la position sur les deux lecteurs,
    puis tester les correspondances d'échelle et de décalage. Faire répondre le
@@ -626,7 +767,15 @@ un nom unique observé la veille sans le revérifier.
    le 20/12 dans le sens inverse** : un meneur réel a créé une zone avec un
    `demo-server` comme esclave, envoyé `SetZoneLead`, `OnZoneChanged`,
    `GetPlayerInfo` et des `SlaveState` `STOPPED` toutes les ~5 s ; la zone a
-   ensuite été libérée et le meneur est revenu à son état initial.
+   ensuite été libérée et le meneur est revenu à son état initial. **Fait
+   aussi le 21/12** : la valeur de retour de `SetZoneLead` est recopiée dans
+   `a{si}` ; `-1` exclut l'esclave et ferme la session de zone (voir
+   [`docs/tests.md`](tests.md)). **Fait aussi le 21/12 pour le volume** :
+   aucun échange de volume piloté par la zone sans lecture, dans les deux sens
+   (voir test 3). **Fait aussi le 22/12 sans lecture** : `nextStream` non vide
+   n'a déclenché aucune requête HTTP dans les états testés, et un esclave
+   factice limité au port `3` échoue en `CreateZone = -1` tandis que le port
+   `2` seul suffit (voir test 4).
 5. **Playlist et lecture** : faire varier `EXT-X-TIMESTAMP`, la séquence,
    la durée `EXTINF`, le nombre de segments et le renouvellement de la
    playlist. Relever `PlayState`, le rythme de polling et les requêtes de
@@ -646,26 +795,29 @@ un nom unique observé la veille sans le revérifier.
 7. **Nettoyage** : libérer les zones de test, arrêter les écouteurs et les
    serveurs HTTP, vérifier qu'aucun état résiduel ne subsiste sur les
    lecteurs. En cas de service média qui tourne en boucle, prévenir
-   l'utilisateur avant toute manipulation physique. **Fait le 20/12 après
-   chaque campagne** : zones de test libérées, serveurs et répondeurs arrêtés,
-   lecteurs revenus à `STOPPED`, volumes restaurés et services média stables.
+   l'utilisateur avant toute manipulation physique. **Fait le 20/12 et le
+   21/12 après chaque campagne** : zones de test libérées, serveurs et
+   répondeurs arrêtés, lecteurs revenus à `STOPPED`, volumes restaurés et
+   services média stables.
 
 ## Ce qui reste hypothétique
 
-- La valeur entière de `a{si}` pour un esclave joignable n'a pas été
-  identifiée : elle peut être positive ou négative et change d'un essai à
-  l'autre, mais sa sémantique (timestamp, identifiant de session côté meneur,
-  etc.) reste inconnue.
-- Le délai d'environ 10 secondes pour un esclave injoignable est interprété
-  comme un délai d'expiration de jointure côté meneur ; le mécanisme exact
-  (tentatives, temporisation) n'a pas été observé.
+- Le délai d'environ 10 secondes pour un esclave injoignable se décompose
+  en ~5 s avant le premier contact et ~5 s supplémentaires avant l'abandon ;
+  le mécanisme exact (tentatives, temporisation) n'a pas été observé.
 - Le rôle du port de session `3` n'est pas établi. Le device réel expose les
   mêmes objets sur `1`, `2` et `3` ; seul le port `2` a été vu utilisé pour
-  `SetZoneLead`.
-- Le meneur semble mettre en cache le nom unique de l'esclave. Après la
-  disparition d'un lecteur, il peut réessayer longuement ce nom mort, ce qui
-  retarde la prise en compte d'un nouveau lecteur. Ce comportement a été
-  observé mais n'est pas expliqué.
+  `SetZoneLead` et `GetPlayerInfo`. Un lecteur factice limité au port `3`
+  échoue en `CreateZone = -1` sans que le meneur tente ce port ; limité au
+  port `2`, il réussit. Le port `3` pourrait servir pendant une lecture active
+  ou à un autre usage non observé.
+- Le meneur semble mettre en cache le nom de service de l'esclave. Après la
+  disparition d'un lecteur, il conserve la zone et son `a{si}` ; si le même
+  suffixe d'instance revient, il rouvre la session du port `2` après ~9 s et
+  reprend les `SlaveState` sans renvoyer `SetZoneLead`. Un autre suffixe
+  d'instance n'est pas pris en compte pendant au moins 30 s. Le critère exact
+  (suffixe, nom complet, `DeviceId`) et la durée de rétention restent
+  inexpliqués.
 - L'usage de la session du lien `ALL_NAMES` comme canal de diffusion des
   signaux de zone est constaté ; la raison (économiser une session, toucher
   tous les membres de la zone) reste une hypothèse.
@@ -682,6 +834,12 @@ un nom unique observé la veille sans le revérifier.
   campagne ou d'une différence réelle de traitement.
 - La sémantique du champ `nextStream` de `SlaveState` n'est pas établie : dans
   nos essais, il n'a déclenché aucune requête HTTP.
+- Le volume n'est pas établi comme contrat de zone. Les signaux
+  `org.alljoyn.Control.Volume.*` et `net.allplay.MasterVolume.*` émis sur la
+  session de zone d'un esclave réel n'ont produit aucun effet observable sans
+  lecture, et le meneur réel disponible n'a interrogé ni diffusé le volume de
+  son esclave factice. Le comportement en lecture réelle et la répartition des
+  rôles entre `Control.Volume` et `MasterVolume` restent inconnus.
 
 ## Reproduire l'observation
 
@@ -701,9 +859,11 @@ Le lecteur factice doit alors recevoir, dans l'ordre :
 
 1. `AcceptSession` sur le port `2`, puis `SessionJoined` ;
 2. `SetZoneLead(zoneId, timeServerIp, timeServerPort)` sur cette session ;
-3. `AcceptSession` sur le port `1`, puis `GetPlayerInfo` et
-   `Properties.GetAll("org.alljoyn.Control.Volume")` ;
-4. `OnZoneChanged`, `SlaveState` et les signaux de volume/lecture.
+3. `AcceptSession` sur le port `1`, puis `GetPlayerInfo` (un relevé antérieur
+   mentionnait aussi `Properties.GetAll("org.alljoyn.Control.Volume")`, non
+   reproduit au test 3) ;
+4. `OnZoneChanged`, `SlaveState` et, le cas échéant, signaux de volume ou de
+   lecture.
 
 Sans le lien `ALL_NAMES`, le meneur résout le nom de l'esclave sur son propre
 bus, échoue, et abandonne la session de zone sans envoyer `SetZoneLead`.
@@ -712,6 +872,8 @@ bus, échoue, et abandonne la session de zone sans envoyer `SetZoneLead`.
 
 - [`introspection/port-1/net/allplay/MediaPlayer.xml`](../introspection/port-1/net/allplay/MediaPlayer.xml) :
   signatures de `CreateZone`, `SetZoneLead`, `OnZoneChanged`, `SlaveState`.
+- [`docs/tests.md`](tests.md) : avancement et résultats des tests du rôle de
+  meneur.
 - [`crates/demo-server/`](../crates/demo-server/) : lecteur factice et traces
   utilisés pour ces observations.
 - [`crates/demo-server/README.md`](../crates/demo-server/README.md) : options

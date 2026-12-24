@@ -232,7 +232,9 @@ observés, tous deux suivis d'un jeton `u32` en big-endian :
   ultérieurs, sur le même lecteur arrêté et sans changement de scénario, il a
   alterné entre `TIME` et `T2ME` d'un `SetZoneLead` à l'autre. Le choix entre
   ces deux requêtes reste donc inexpliqué : ni le scénario ni le seul
-  redémarrage ne suffisent à l'expliquer.
+  redémarrage ne suffisent à l'expliquer. Le test 5 du 22/12 a confirmé que le
+  choix est fait à chaque `SetZoneLead` et que l'esclave répète la même forme
+  sans basculer vers l'autre en cas de non-réponse.
 
 ### Essai du 20/12 : déclencheur de la synchronisation UDP
 
@@ -373,16 +375,22 @@ du premier segment et provoque un `BUFFERING` presque immédiat.
 
 `currentPosition` n'est pas utilisé comme position initiale en `PLAYING` :
 `currentPosition = 2000` avec un `startTime` courant donne une position
-initiale d'environ 0,1 s, comme sans `currentPosition`. En revanche, en
-`PAUSED`, `currentPosition = 2440` est bien reflété dans
-`PlayState.position_ms = 2440`, et cette valeur est conservée après le
-`STOPPED`.
+initiale d'environ 0,1 s, comme sans `currentPosition`. En revanche, un
+`PAUSED` envoyé comme premier état avec `currentPosition = 2440` reflète cette
+valeur dans `PlayState.position_ms`, conservée après le `STOPPED`. Le test 6 a
+montré qu'un `PAUSED` reçu pendant une lecture en cours ignore
+`currentPosition = 2000` et fige la position courante (environ 2,7 s) ; la
+différence entre ces deux situations reste à préciser.
 
-Avec `startTime = 0`, la position démarre aussi près de 0,1 s, croît jusqu'à
-environ 4,9 s, revient à 0 puis repart à la hausse ; aucun `BUFFERING` n'a été
-observé avant le `STOPPED`. `currentPosition = 2000` avec `startTime = 0` ne
-change rien. Le cas `startTime = 0` ne suit donc pas la formule
-`horloge - startTime` et reste inexpliqué.
+Avec `startTime = 0`, la position démarre près de 0,1 s, croît jusqu'à environ
+4,9 s, revient à 0 puis repart à la hausse ; aucun `BUFFERING` n'a été observé
+avant le `STOPPED`. `currentPosition = 2000` avec `startTime = 0` ne change
+rien. Le test 6 du 22/12, avec un relevé plus fin, a montré que la première
+réponse `PLAYING` contient brièvement une position égale à `horloge - 0`
+(environ `1,05×10^9 ms`), puis retombe près de 0 : `startTime = 0` est donc
+une échéance absolue (époque 0), et non l'absence d'échéance. La raison pour
+laquelle la lecture enchaîne ensuite les segments sans `BUFFERING`,
+contrairement aux `startTime` non nuls, reste inexpliquée.
 
 #### Transitions et signaux
 
@@ -397,11 +405,15 @@ change rien. Le cas `startTime = 0` ne suit donc pas la formule
 - `STOPPED` avec un timestamp supérieur (2 après 1) : appliqué, retour à
   `STOPPED`.
 - `PLAYING` répété avec le **même** `startTime` (timestamps 1, 2, 3) : le
-  lecteur passe en `BUFFERING` à ~6,3 s et y reste jusqu'au `STOPPED`.
+  lecteur passe en `BUFFERING` à ~6,3 s et y reste jusqu'au `STOPPED`
+  (confirmé au test 6 : la position continue sans réinitialisation).
 - `PLAYING` répété avec un **nouveau** `startTime` toutes les 4,5 s : le
   lecteur reste `PLAYING` jusqu'au `STOPPED`, avec une position qui oscille
-  autour de 4,5 s ; aucun `BUFFERING` observé. La raison exacte de cette
-  différence avec le cas précédent n'est pas établie.
+  autour de 4,5 s ; aucun `BUFFERING` observé. Le test 6 (répétitions à 2,5 s
+  et 5,0 s) a précisé le phénomène : la position se fige/oscille autour de
+  ~2,5 s pendant ~5 s après la première répétition, puis reprend en suivant
+  le dernier `startTime`, sans `BUFFERING`. La raison exacte n'est pas
+  établie.
 
 #### URL et états invalides
 
@@ -565,14 +577,91 @@ esclave (détail et mesures dans [`docs/tests.md`](tests.md), test 3).
   `net.allplay.MasterVolume`). Le volume n'est donc pas établi comme contrat
   de zone ; son éventuel rôle pendant une lecture réelle reste à tester.
 
+### Horloge, `TIME`/`T2ME` et `startTime` (22/12)
+
+Essais détaillés dans [`docs/tests.md`](tests.md), test 5, avec une lecture
+réelle à volume `0` pour la corrélation et un meneur factice pour la réponse
+sélective du répondeur UDP.
+
+- **Champs et échelles** : `TIME` renvoie l'horloge locale du lecteur en
+  millisecondes, égale à `A / 1000` de `T2ME` (à la latence de mesure près).
+  `T2ME` renvoie `A` en microsecondes (horloge locale), un champ ASCII de
+  17 octets ressemblant à une adresse MAC suivi d'un NUL, puis `B` en
+  microsecondes. `B` est une horloge commune aux deux lecteurs (écart de
+  quelques millisecondes entre eux, avance au rythme du temps réel), alors que
+  `A` et `TIME` présentent un décalage constant entre les deux lecteurs
+  (`≈ 594 741 162 ms` mesuré). Le champ ASCII est identique sur les deux
+  lecteurs ; son rôle reste inconnu.
+- **Choix `TIME`/`T2ME`** : le choix est fait à chaque `SetZoneLead` et peut
+  changer d'un appel à l'autre sur un même lecteur arrêté. Pendant toute la
+  poignée de main, l'esclave n'émet qu'une seule forme ; en cas de non-réponse,
+  il répète la même forme toutes les ~`1 s` et ne bascule pas vers l'autre. Une
+  réponse valide conduit à une rafale d'environ 10 requêtes espacées de
+  ~`12 ms`, puis `SetZoneLead` répond en ~`0,25` à `0,30 s` et d'autres rafales
+  continuent autour et après ce retour (environ 30 requêtes en ~`1 s`). Sans
+  aucune réponse, 50 requêtes sont émises en ~`49 s` puis `SetZoneLead` échoue
+  en `-1` après ~`50 s`.
+- **`startTime` et position** : `startTime` est exprimé dans l'horloge locale
+  du meneur en millisecondes et se situe environ `0,33 s` après l'émission du
+  `SlaveState PLAYING`. La position des deux lecteurs suit
+  `horloge du meneur - startTime` : l'esclave convertit l'échéance dans son
+  horloge locale avec le décalage constant entre les deux horloges. Les écarts
+  résiduels observés (~`60 ms`) sont du même ordre que la latence des relevés.
+  `currentPosition` reste `0` dans les `SlaveState PLAYING` et `STOPPED`
+  conserve le dernier `startTime`.
+- **Incident observé** : dans deux cycles où `TIME` restait sans réponse
+  pendant ~`50 s`, le nom unique du service média de l'esclave a changé, la
+  session `SetZoneLead` a été perdue pendant l'attente et l'appel a échoué vers
+  `58 s` ; ce n'a pas été observé dans le cycle équivalent où `T2ME` restait
+  sans réponse. La cause n'est pas établie.
+
+### Position, reprise et répétition de `PLAYING` (22/12)
+
+Essais détaillés dans [`docs/tests.md`](tests.md), test 6, avec le meneur
+factice et l'esclave réel en lecture réelle à volume `0` (playlist statique de
+cinq segments FLAC de `4,911022 s`).
+
+- **`startTime = 0`** : la première réponse `PLAYING` (vers ~`0,17 s`) donne
+  une position transitoire égale à l'horloge courante (`horloge - 0`, environ
+  `1,05×10^9 ms`), puis la position retombe près de 0 au relevé suivant
+  (~`0,31 s`). Elle progresse ensuite à ~`1 s/s`, repasse de `4718` à `0` vers
+  ~`4,97 s` (fin du premier segment) et continue sur le segment suivant **sans
+  `BUFFERING`**. `startTime = 0` est donc une échéance absolue (époque 0), pas
+  une absence d'échéance.
+- **`startTime` non nul** : la position suit `horloge du meneur - startTime` à
+  quelques millisecondes près après le démarrage. Un `startTime` futur
+  (horloge + `2 s`) laisse le lecteur en `PLAYING` avec une position maintenue
+  à `0` jusqu'à l'échéance, puis la lecture démarre ; la playlist et les cinq
+  segments sont déjà téléchargés avant l'échéance. Un `startTime` passé
+  (horloge - `2 s` ou - `5 s`) place la position à ~`2 s` ou ~`5 s` ; au-delà
+  de `4911 ms`, la position se fige (`5011 ms`) et `PlayState` passe en
+  `BUFFERING` après ~`2 s`. Avec un `startTime` proche de l'horloge, la
+  position atteint `4911 ms` puis passe en `BUFFERING` ~`0,9` à `1,0 s` plus
+  tard sur cette playlist statique.
+- **Répétition de `PLAYING`** : avec le **même** `startTime` (à `2,5 s` et
+  `5,0 s`), la lecture continue sans réinitialisation jusqu'à `4911 ms` puis
+  `BUFFERING`. Avec un **nouveau** `startTime` (deltas de ~`2,5 s`), la
+  position n'est pas remise à 0 : elle se fige/oscille entre `2475` et
+  `2522 ms` pendant ~`5 s` après la première répétition, puis reprend à
+  ~`7,6 s` en suivant le dernier `startTime` (`2611 ms` contre `2618 ms`
+  attendus), sans `BUFFERING` ni nouvelle requête de segment.
+- **Pause et reprise** : un `PAUSED` reçu pendant `PLAYING` ignore
+  `currentPosition = 2000` ; la position continue brièvement (~`0,25 s`) puis
+  se fige à la position courante (~`2716 ms`). À la reprise, avec un
+  **nouveau** `startTime` (horloge - `2 s`), un transitoire d'environ `0,4 s`
+  maintient la position autour de ~`2,5 s`, puis elle s'aligne sur
+  `horloge - nouveau startTime`. Avec le **même** `startTime`, la position
+  reprend directement à `horloge - startTime` d'origine (~`4,1 s` à la
+  reprise), sans tenir compte de la durée de pause ni de `currentPosition`.
+
 ### Points ouverts
 
 - Le déclencheur de la synchronisation temporelle est identifié pour `TIME`
   comme pour `T2ME` : c'est la réception de `SetZoneLead` elle-même, même
-  lecteur arrêté et sans `SlaveState`. Le rôle exact de `T2ME` par rapport à
-  `TIME`, et les conditions qui font choisir l'un ou l'autre, restent
-  inconnus : les deux formes ont été observées sur des `SetZoneLead`
-  successifs du même lecteur arrêté.
+  lecteur arrêté et sans `SlaveState`. Le choix entre les deux formes reste
+  inexpliqué : un même lecteur arrêté peut choisir l'une ou l'autre d'un
+  `SetZoneLead` à l'autre, conserve la forme choisie pendant toute la poignée
+  de main et ne bascule pas vers l'autre en cas de non-réponse (test 5).
 - La valeur retournée par `SetZoneLead` est `-1` en cas d'échec et un petit
   entier croissant en cas de succès, qui est le timestamp local de zone du
   lecteur (compteur incrémenté à chaque changement de zone, remis à zéro au
@@ -588,39 +677,61 @@ esclave (détail et mesures dans [`docs/tests.md`](tests.md), test 3).
   valeur `0` pour un esclave injoignable ; nos essais avec un esclave absent
   parmi deux renvoient `-1` pour tous. À rejouer avec un seul esclave
   injoignable.
-- La finalité des compteurs `A` (local en µs) et `B` (commun en µs), du champ
-  ASCII de 17 octets, et de la valeur `TIME` en ms (= `A / 1000`) n'est pas
-  établie. Les essais de validation montrent que ces valeurs ne sont pas
-  contrôlées lors de l'échange UDP, du moins tant que le jeton et le format
-  de réponse sont corrects.
+- L'usage de `A`, de `B`, du champ ASCII et de `TIME` est partiellement
+  établi : `TIME = A / 1000` en ms, `A` est l'horloge locale en µs et `B` une
+  horloge commune en µs partagée par les deux lecteurs. La finalité de `B` et
+  du champ ASCII (ressemblant à une adresse MAC) n'est pas établie, et ces
+  valeurs ne sont pas contrôlées lors de l'échange UDP tant que le jeton et le
+  format de réponse sont corrects.
 - La position de lecture suit `horloge du meneur - startTime` lorsque
-  `startTime` est non nul. Le cas `startTime = 0` (position qui repart de zéro
-  à la fin du premier segment, sans `BUFFERING`) ne suit pas cette formule et
-  reste inexpliqué.
-- `currentPosition` est ignoré comme position initiale en `PLAYING`, mais il
-  est reflété en `PAUSED`. La raison de cette différence n'est pas établie.
+  `startTime` est non nul, pour le meneur comme pour l'esclave (test 5 en
+  lecture réelle) ; l'esclave convertit l'échéance via le décalage constant
+  entre les deux horloges locales. `startTime` est toujours une échéance
+  absolue : `startTime = 0` produit d'abord une position transitoire
+  `horloge - 0` puis un démarrage près de 0, et enchaîne les segments sans
+  `BUFFERING` (test 6). La cause de cet enchaînement sans `BUFFERING`, à
+  l'inverse des `startTime` non nuls sur la même playlist statique, reste
+  inexpliquée.
+- `currentPosition` est ignoré comme position initiale en `PLAYING` et lors
+  d'un `PAUSED` reçu pendant une lecture en cours, qui fige la position
+  courante ; un `PAUSED` envoyé comme premier état reflétait en revanche
+  `currentPosition` (relevé du 20/12). La raison de cette différence n'est pas
+  établie.
 - Un `SlaveState STOPPED` dont le timestamp est égal ou inférieur au dernier
   timestamp `PLAYING` n'est pas appliqué. La règle exacte de comparaison
   (timestamp seul, état courant, etc.) reste à préciser.
 - Les conditions pour rester `PLAYING` et le comportement exact en cas de
   changement de meneur pendant une lecture active restent à préciser. Avec une
-  playlist statique, le lecteur passe en `BUFFERING` à la fin du premier
-  segment même si les segments suivants sont déjà téléchargés ; une fenêtre
-  glissante permet de repasser ponctuellement en `PLAYING`.
+  playlist statique et un `startTime` non nul, le lecteur passe en `BUFFERING`
+  à la fin du premier segment même si les segments suivants sont déjà
+  téléchargés ; `startTime = 0` fait exception (test 6). Le test 7 a montré
+  qu'une playlist renouvelée (ajouts ou fenêtre glissante) de segments FLAC
+  contigus aux durées variées maintient `PLAYING` sans `BUFFERING` ; restent à
+  préciser la contrainte exacte de continuité des numéros de trame FLAC et le
+  rôle propre de `EXT-X-TIMESTAMP` et `EXTINF`.
 - Le champ `nextStream` n'a déclenché aucune requête HTTP dans nos essais,
   même lorsque l'URL principale échoue ou que la playlist est vide ; sa
   sémantique réelle reste inconnue (par exemple après une lecture réelle
   terminée ou lors d'un changement d'élément).
-- Le cas `#EXT-X-PLAYLIST-TYPE:VOD` (segments 2 à 4 seulement) et le cas de
-  `PLAYING` répété avec un nouveau `startTime` (position qui oscille autour de
-  4,5 s) n'ont pas été expliqués.
+- Le cas `#EXT-X-PLAYLIST-TYPE:VOD` (segments 2 à 4 seulement) et le
+  mécanisme du gel de position (~`2,5 s` pendant ~`5 s`) suivi d'une reprise
+  alignée sur le dernier `startTime` après un `PLAYING` répété avec un nouveau
+  `startTime` (test 6) ne sont pas expliqués. Le transitoire d'environ `0,4 s`
+  après reprise avec un nouveau `startTime`, ainsi que le bref `PAUSED`
+  transitoire observé avant `PLAYING` dans deux cas, restent également à
+  clarifier.
 - Les noms uniques des services média d'un même lecteur peuvent changer en
   cours de session ; les commandes doivent toujours réinterroger le
   propriétaire courant du nom. Une rotation rapide peut aussi être le signe
-  d'un redémarrage en boucle du processus média.
+  d'un redémarrage en boucle du processus média. Pendant le test 5, deux
+  cycles où `TIME` restait sans réponse ont coïncidé avec un changement de nom
+  unique du service média de l'esclave et une fermeture de session ; le lien
+  de cause reste à confirmer.
 - Le volume n'est pas établi comme contrat de zone : aucun échange de volume
   n'a été observé sans lecture, et les signaux de volume émis par un meneur
-  factice sont ignorés par l'esclave réel. Restent à tester le comportement
+  factice sont ignorés par l'esclave réel. Le test 5 a confirmé qu'une lecture
+  réelle peut être menée à volume `0` sur les deux lecteurs, sans analyser les
+  signaux de volume pendant cette lecture. Restent à tester le comportement
   pendant une lecture réelle ou une synchronisation active, le rôle respectif
   de `org.alljoyn.Control.Volume` et de `net.allplay.MasterVolume`, ainsi que
   le cas d'un meneur qui annoncerait lui-même `MasterVolume`.
@@ -641,9 +752,9 @@ piloter un autre lecteur.
 | `SetZoneLead` | envoyé sur la session du port `2` avec l'IP du meneur et le port `11123` ; déclenche la synchronisation UDP même à l'arrêt ; renvoie `-1` en échec (le meneur ferme alors la session de zone) ou le timestamp local de zone de l'esclave, recopié dans `a{si}` | rôle réel de l'IP et du port `11123` (serveur de temps ? autre service ?) ; origine du changement d'identifiant de zone côté meneur en cas de `-1` |
 | Canaux de signalisation | session dédiée par esclave sur le port `2`, plus la session du lien `ALL_NAMES` utilisée pour diffuser `OnZoneChanged` et `SlaveState` | quand utiliser l'un ou l'autre canal ; fermeture et reprise des sessions ; comportement si un membre quitte la zone |
 | Signaux de zone | `OnZoneChanged(zone, timestamp, a{si})`, `SlaveState(timestamp, état, url, startTime, position, nextStream)`, `PlayerReady`, `SlaveOutOfData` ; signaux de volume `org.alljoyn.Control.Volume.*` et `net.allplay.MasterVolume.*` émis par un meneur factice et acceptés au niveau session | sémantique de `nextStream` ; cadence exacte et règle de comparaison des timestamps ; rôle du volume dans la zone (aucun effet observé sans lecture) |
-| Horloge | requêtes UDP `TIME` et `T2ME` déclenchées par `SetZoneLead` ; champs `A` (µs local), `B` (µs commun), champ ASCII et jeton de 17 octets | rôle de `T2ME` face à `TIME` et condition du choix ; usage effectif de `A`, `B` et du champ ASCII ; corrélation avec `startTime` |
-| Playlist | format HLS, `EXT-X-TIMESTAMP`, `EXT-X-MEDIA-SEQUENCE`, `EXTINF`, `TARGETDURATION`, fenêtre glissante, `ENDLIST` provoque `STOPPED` | génération exacte (durée, alignement sur `startTime`), rythme de renouvellement, cause du `BUFFERING` en fin de premier segment, cas `VOD` |
-| Position | `position ≈ horloge du meneur - startTime` quand `startTime` est non nul ; `currentPosition` reflété en `PAUSED` seulement | cas `startTime = 0`, reprise après pause, `PLAYING` répété avec un nouveau `startTime` |
+| Horloge | `TIME` = horloge locale en ms (= `A / 1000`) ; `T2ME` = `A` local µs + champ ASCII + `B` µs commun aux deux lecteurs ; choix `TIME`/`T2ME` à chaque `SetZoneLead`, sans bascule vers l'autre en cas de non-réponse ; `startTime` en ms dans l'horloge locale du meneur, position des deux lecteurs ≈ horloge du meneur - `startTime` | règle du choix `TIME`/`T2ME` ; rôle de `B` et du champ ASCII ; cause des rotations du nom du service média quand la forme choisie reste sans réponse |
+| Playlist | format HLS, `EXT-X-TIMESTAMP`, `EXT-X-MEDIA-SEQUENCE`, `EXTINF`, `TARGETDURATION`, fenêtre glissante, `ENDLIST` provoque `STOPPED` ; avec `startTime` non nul, `BUFFERING` en fin de premier segment sur playlist statique, `startTime = 0` enchaîne les segments sans `BUFFERING` ; segments FLAC contigus (numéros de trame d'origine depuis `0`, `STREAMINFO` recalculé) aux durées variées (`1,985` à `4,911 s`), renouvellement par ajout et fenêtre glissante (`MEDIA-SEQUENCE` croissante), polling à `TARGETDURATION / 2`, aucun `BUFFERING` en `PLAYING` ; `PLAY_SYNCHRONIZING` puis `PLAYING` ~`2,5 s` plus tard déclenche un `BUFFERING` initial puis lit sans `BUFFERING` (test 7) | règle exacte d'alignement (`EXT-X-TIMESTAMP`, `EXTINF` distingués de la durée réelle des trames) ; contrainte du décodeur sur la continuité des numéros de trame FLAC ; position près de `0` au `PLAYING` après synchronisation malgré un `startTime` passé ; cause du `BUFFERING` en fin de premier segment statique et de l'exception `startTime = 0`, cas `VOD` |
+| Position | `startTime` est une échéance absolue dans l'horloge du meneur (0 = époque 0) ; position ≈ `horloge du meneur - startTime` pour `startTime` non nul (futur : position maintenue à 0 jusqu'à l'échéance ; passé : position correspondante) ; `PAUSED` en cours de lecture fige la position courante et ignore `currentPosition` ; reprise alignée sur `startTime` ; `PLAYING` répété avec le même `startTime` est idempotent, avec un nouveau `startTime` la position se fige ~`2,5 s` pendant ~`5 s` puis reprend sur le dernier `startTime` (tests 5 et 6) | cause du gel après nouveau `startTime`, du transitoire de reprise (~`0,4 s`), différence entre `PAUSED` initial et `PAUSED` en cours de lecture, enchaînement sans `BUFFERING` avec `startTime = 0` |
 | Cycle de vie | `release` puis `CreateZone([])` sur le meneur ; retour à `STOPPED` sans changement de volume ; un esclave disparu reste dans la zone au moins 30 s, et un retour avec le même suffixe d'instance rouvre la session du port `2` et reprend les `SlaveState` sans `SetZoneLead` | changement de meneur, éviction d'un esclave disparu qui ne revient pas, critère de réassociation, reconnexion après redémarrage |
 
 ### Ce qu'il manque à l'outillage local
@@ -707,17 +818,43 @@ lecteur se font volume à `0` et après relevé frais des noms de service.
    puis tester les correspondances d'échelle et de décalage. Faire répondre le
    répondeur à une seule des deux formes, puis alterner, en journalisant la
    forme demandée. But : expliquer le choix entre `TIME` et `T2ME` et relier
-   `startTime` à l'horloge.
+   `startTime` à l'horloge. **Fait le 22/12 avec lecture réelle à volume `0`** :
+   `TIME = A / 1000` en ms, `A` est l'horloge locale en µs et `B` une horloge
+   commune ; `startTime` est dans l'horloge locale du meneur et la position des
+   deux lecteurs suit `horloge du meneur - startTime` ; le choix `TIME`/`T2ME`
+   change à chaque `SetZoneLead`, l'esclave ne bascule pas vers l'autre forme
+   en cas de non-réponse et échoue après ~50 s. Détail dans
+   [`docs/tests.md`](tests.md), test 5.
 6. **`startTime` et position** (lecture réelle, volume `0`) : envoyer un
    `startTime` nul, égal à l'horloge du meneur, décalé de quelques secondes, et
    répéter `PLAYING` avec une nouvelle valeur. Relever `PlayState` toutes les
    100 ms et la position. But : expliquer le cas `startTime = 0` et la reprise
-   après pause.
+   après pause. **Fait le 22/12 avec lecture réelle à volume `0`** :
+   `startTime = 0` est une échéance absolue (position transitoire
+   `horloge - 0` puis près de 0, enchaînement des segments sans `BUFFERING`) ;
+   un `startTime` futur maintient `PLAYING` à position 0 jusqu'à l'échéance ;
+   un `startTime` passé place la position en conséquence puis passe en
+   `BUFFERING` au-delà de `4911 ms` ; répéter `PLAYING` avec le même
+   `startTime` est idempotent ; avec un nouveau `startTime`, la position se
+   fige ~`2,5 s` pendant ~`5 s` puis reprend sur le dernier `startTime` ;
+   `PAUSED` en cours de lecture ignore `currentPosition` et la reprise suit
+   `startTime` (nouveau : transitoire d'environ `0,4 s`). Détail dans
+   [`docs/tests.md`](tests.md), test 6.
 7. **Playlist générée par un meneur factice** (lecture réelle, volume `0`) :
    servir des playlists de durées et d'alignements différents, avec
    renouvellement et fenêtre glissante, et vérifier le passage
    `PLAY_SYNCHRONIZING` → `PLAYING` sans `BUFFERING` parasite. But : établir les
-   propriétés minimales d'une playlist de meneur.
+   propriétés minimales d'une playlist de meneur. **Fait le 24/12 avec lecture
+   réelle à volume `0`** : des segments FLAC contigus de durées variées
+   (`1,985` à `4,911 s`, trames d'origine conservées) sont enchaînés sans
+   `BUFFERING` en renouvellement par ajout comme en fenêtre glissante ; le
+   lecteur interroge la playlist à `TARGETDURATION / 2` et télécharge chaque
+   nouveau segment une fois ; après `PLAY_SYNCHRONIZING` puis `PLAYING`, un
+   `BUFFERING` initial précède une lecture continue sans autre `BUFFERING`.
+   Détail dans [`docs/tests.md`](tests.md), test 7. Restent inexpliqués la
+   contrainte exacte de continuité des trames FLAC, le rôle propre de
+   `EXT-X-TIMESTAMP`/`EXTINF` et la position proche de `0` au démarrage après
+   synchronisation malgré un `startTime` passé.
 8. **Changement de meneur** (en dernier) : d'abord à l'arrêt, puis en `PLAYING`
    seulement après avoir compris le redémarrage en boucle du service média
    observé le 20/12. Surveiller les noms de service et prévenir l'utilisateur
@@ -752,9 +889,10 @@ un nom unique observé la veille sans le revérifier.
    l'effet éventuel sur l'état de lecture. But : identifier les champs que le
    lecteur valide ou utilise et distinguer les rôles de `TIME` et `T2ME`.
    **Fait le 20/12 pour les deux formats** (jeton et format validés ; `ms`,
-   `A`, `B`, contenu ASCII et NUL non contrôlés dans nos essais). Reste à
-   préciser l'usage effectif des valeurs acceptées et les conditions du choix
-   entre `TIME` et `T2ME`.
+   `A`, `B`, contenu ASCII et NUL non contrôlés dans nos essais). **Fait le
+   22/12** : le choix entre `TIME` et `T2ME` est fait à chaque `SetZoneLead` et
+   l'esclave ne bascule pas vers l'autre forme en cas de non-réponse (test 5) ;
+   l'usage effectif de `B` et du champ ASCII reste inconnu.
 4. **`SetZoneLead` et `SlaveState`** : utiliser `demo-server` comme esclave
    factice face à un meneur réel pour faire varier la valeur retournée par
    `SetZoneLead`, puis faire varier les champs de `SlaveState` (horodatage,
@@ -775,7 +913,14 @@ un nom unique observé la veille sans le revérifier.
    (voir test 3). **Fait aussi le 22/12 sans lecture** : `nextStream` non vide
    n'a déclenché aucune requête HTTP dans les états testés, et un esclave
    factice limité au port `3` échoue en `CreateZone = -1` tandis que le port
-   `2` seul suffit (voir test 4).
+   `2` seul suffit (voir test 4). **Fait aussi le 22/12 avec lecture réelle à
+   volume `0`** : `startTime = 0` est une échéance absolue, un `startTime`
+   futur maintient la position à 0 en `PLAYING` jusqu'à l'échéance, un
+   `startTime` passé place la position puis passe en `BUFFERING` au-delà de
+   `4911 ms` ; `PLAYING` répété avec le même `startTime` est idempotent, avec
+   un nouveau `startTime` la position se fige ~`2,5 s` pendant ~`5 s` puis
+   reprend sur le dernier `startTime` ; `PAUSED` en cours de lecture ignore
+   `currentPosition` et la reprise suit `startTime` (voir test 6).
 5. **Playlist et lecture** : faire varier `EXT-X-TIMESTAMP`, la séquence,
    la durée `EXTINF`, le nombre de segments et le renouvellement de la
    playlist. Relever `PlayState`, le rythme de polling et les requêtes de
@@ -787,18 +932,32 @@ un nom unique observé la veille sans le revérifier.
    passe `PLAYING` → `BUFFERING` à la fin du premier segment et interroge la
    playlist selon `TARGETDURATION / 2` ; la fenêtre glissante permet des
    retours ponctuels en `PLAYING`, sans supprimer les `BUFFERING` récurrents.
+   **Fait aussi le 22/12 avec lecture réelle à volume `0`** : sur la playlist
+   statique de cinq segments, un `startTime` non nul déclenche `BUFFERING` en
+   fin de premier segment, tandis que `startTime = 0` enchaîne les segments
+   sans `BUFFERING` (test 6). **Fait aussi le 24/12 avec lecture réelle à
+   volume `0`** : avec des segments FLAC contigus de durées variées, les
+   renouvellements par ajout et les fenêtres glissantes (`MEDIA-SEQUENCE`
+   croissante) sont suivis sans `BUFFERING`, et le passage
+   `PLAY_SYNCHRONIZING` → `PLAYING` ne produit qu'un `BUFFERING` initial
+   pendant la synchronisation ; `TIME` et `T2ME` ont tous deux permis la
+   lecture (test 7). Restent inexpliqués la contrainte exacte de continuité
+   des numéros de trame FLAC et le rôle propre de `EXT-X-TIMESTAMP`/`EXTINF`.
 6. **Corrélation des horloges** : collecter de façon passive, sur les deux
    lecteurs réels, les valeurs `A`, `B` de `T2ME`, la valeur de `TIME` et les
    champs `startTime` / position des `SlaveState`. Tester les correspondances
    d'échelle et de décalage sans modifier les réponses. But : confirmer ou
-   infirmer le lien entre `startTime`, `A` et `TIME`.
+   infirmer le lien entre `startTime`, `A` et `TIME`. **Fait le 22/12 avec
+   lecture réelle à volume `0`** : `TIME = A / 1000`, `B` est commun aux deux
+   lecteurs, `startTime` est dans l'horloge locale du meneur et la position des
+   deux lecteurs suit `horloge du meneur - startTime` (test 5).
 7. **Nettoyage** : libérer les zones de test, arrêter les écouteurs et les
    serveurs HTTP, vérifier qu'aucun état résiduel ne subsiste sur les
    lecteurs. En cas de service média qui tourne en boucle, prévenir
    l'utilisateur avant toute manipulation physique. **Fait le 20/12 et le
-   21/12 après chaque campagne** : zones de test libérées, serveurs et
-   répondeurs arrêtés, lecteurs revenus à `STOPPED`, volumes restaurés et
-   services média stables.
+   21/12 après chaque campagne, et le 22/12 après les tests 5 et 6** : zones
+   de test libérées, serveurs et répondeurs arrêtés, lecteurs revenus à
+   `STOPPED`, volumes restaurés et services média stables.
 
 ## Ce qui reste hypothétique
 
@@ -825,10 +984,28 @@ un nom unique observé la veille sans le revérifier.
   statique, alors que les segments suivants ont déjà été téléchargés, n'est
   pas expliqué. Il pourrait venir d'une attente de renouvellement de playlist
   ou d'un état interne du lecteur, mais aucune preuve ne permet encore de
-  trancher.
-- Le cas `startTime = 0` (position qui repart de zéro à chaque fin de segment)
-  et le cas `PLAYING` répété avec un nouveau `startTime` (position qui oscille
-  autour de 4,5 s) restent inexpliqués.
+  trancher. L'exception observée avec `startTime = 0` (enchaînement des
+  segments sans `BUFFERING`) n'est pas non plus expliquée.
+- Après `PLAY_SYNCHRONIZING` puis `PLAYING` reçu ~`2,5 s` plus tard avec le
+  même `startTime`, la position observée au démarrage est proche de `0`
+  (`157 ms` dans le test 7) au lieu d'environ `2,5 s` : on ne sait pas si
+  `startTime` est réinitialisé lors de cette transition ou si le
+  préchargement décale la référence de position.
+- `startTime = 0` est une échéance absolue (époque 0) et non une absence
+  d'échéance : la position passe brièvement par `horloge - 0` puis démarre près
+  de 0 (test 6). Restent inexpliqués l'enchaînement sans `BUFFERING` dans ce
+  cas, le gel de position (~`2,5 s` pendant ~`5 s`) suivi d'une reprise alignée
+  sur le dernier `startTime` après un `PLAYING` répété avec un nouveau
+  `startTime`, et le transitoire d'environ `0,4 s` après reprise avec un
+  nouveau `startTime`.
+- Un `PAUSED` reçu pendant `PLAYING` fige la position courante et ignore
+  `currentPosition`, alors qu'un `PAUSED` envoyé comme premier état reflétait
+  `currentPosition` dans le relevé du 20/12 ; la cause de cette différence
+  n'est pas établie.
+- Le choix entre `TIME` et `T2ME` à chaque `SetZoneLead` reste inexpliqué ; le
+  rôle de l'horloge commune `B` et du champ ASCII ressemblant à une adresse MAC
+  n'est pas établi, et les rotations du nom unique du service média observées
+  pendant deux attentes sans réponse à `TIME` restent à expliquer.
 - Le comportement observé avec `#EXT-X-PLAYLIST-TYPE:VOD` (segments 2 à 4
   seulement) n'a pas été reproduit ; il peut s'agir d'un état résiduel de la
   campagne ou d'une différence réelle de traitement.

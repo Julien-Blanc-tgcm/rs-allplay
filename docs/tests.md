@@ -29,7 +29,7 @@ points encore ouverts de chaque test.
 | 5 | Horloge `TIME`/`T2ME` et corrélation | **Fait** | 22/12/2026 |
 | 6 | `startTime` et position | **Fait** | 22/12/2026 |
 | 7 | Playlist générée par un meneur factice | **Fait** | 24/12/2026 |
-| 8 | Changement de meneur | À faire | — |
+| 8 | Changement de meneur | **En cours** (phase à l'arrêt faite) | 26/12/2026 |
 
 ## Test 1 — `a{si}` et valeur de retour de `SetZoneLead`
 
@@ -1101,4 +1101,174 @@ cargo run -p demo-server -- \
 # puis à chaque cas :
 #   player_cmd 127.0.0.1:9955 <service esclave> watch 28 100
 # vérifier volume 0 sur l'esclave pendant toute la lecture.
+```
+
+## Test 8 — Changement de meneur
+
+**Objectif** : observer un changement de meneur avec des lecteurs réels, d'abord
+à l'arrêt. La phase en `PLAYING` prévue par le plan n'a pas été lancée : le
+redémarrage en boucle du service média observé le 20/12 n'est toujours pas
+expliqué, et une lecture réelle demande une confirmation explicite.
+
+**Montage** :
+
+- Découverte fraîche le 26/12/2026 : deux lecteurs réels joignables, tous deux
+  `STOPPED`, dans des zones vides distinctes, volumes `44` pour le lecteur A
+  (meneur initial) et `36` pour le lecteur B (esclave initial).
+- Surveillance continue des noms uniques des services média par balayages de
+  découverte de `5 s` en tâche de fond, et relevés séquentiels `state`,
+  `volume` et `info` des deux lecteurs (environ toutes les `1,9 s`, les appels
+  AllJoyn s'ajoutant au délai prévu d'une seconde). Aucune lecture audio,
+  aucun réglage de volume et aucune manipulation physique n'ont été effectués.
+- Phase A : meneur factice `demo-server` avec un deviceId synthétique
+  (`00000000-0000-0000-0000-0000000000c8`), instance `test8a`, serveur de
+  temps de test `192.0.2.43:11123` et répondeur UDP `TIME`/`T2ME` local
+  répondant aux deux formes. Le meneur factice crée une zone locale et envoie
+  `SetZoneLead` à l'esclave réel B, alors que B appartient déjà à une zone
+  réelle créée par le lecteur A.
+- Phase B : inversion entre les deux lecteurs réels. La zone réelle est créée
+  par A avec B comme esclave ; puis B appelle `CreateZone` en désignant A
+  comme esclave, sans meneur factice ni répondeur UDP.
+
+### Résultats — phase A (meneur factice prenant l'esclave réel)
+
+1. Zone réelle initiale `Z1` : `CreateZone` appelé sur A avec B comme esclave
+   renvoie en ~`0,41 s` `Z1`, timestamp `9` pour A et `341` pour B. `info`
+   montre sur A la liste `{B: 341}` et sur B le nom du meneur A (`DeviceId`
+   sous forme de chaîne), tous deux `STOPPED` aux volumes `44` et `36`.
+2. Prise de relais par le meneur factice : le `SetZoneLead` envoyé à B pendant
+   la création de la zone factice renvoie le timestamp `342` en ~`0,26 s`
+   (incrément local de B). Le meneur factice émet son `OnZoneChanged` avec
+   `{B: 342}`.
+3. Dès le premier relevé suivant, les lectures ne montrent plus la même zone :
+   - B a quitté `Z1` pour la nouvelle zone `Z2` du meneur factice ; son
+     timestamp est passé à `342` et son `info` désigne comme meneur le
+     `DeviceId` du lecteur factice, tandis que son état reste `STOPPED` et son
+     volume `36`.
+   - A est resté dans `Z1` avec le même identifiant de zone ; sa liste
+     d'esclaves est devenue vide et son timestamp est passé de `9` à `10`. Il
+     est resté `STOPPED`, volume `44`, sans être prévenu par un signal
+     observable de notre côté.
+4. Pendant `75 s` (`39` relevés), B est resté dans `Z2` avec le meneur
+   factice comme seul meneur désigné, sans erreur d'appel, sans variation de
+   volume et sans changement de nom unique des services média de A ou B. Les
+   balayages de découverte ont vu le meneur factice comme un lecteur
+   supplémentaire pendant la zone factice.
+5. Requêtes UDP observées par le répondeur : `1 250` requêtes `T2ME`
+   (`125` rafales de `10` requêtes espacées d'environ `11,6 ms`, pauses
+   d'environ `0,502 s`) envoyées par B à partir de l'appel `SetZoneLead`
+   (premier datagramme avant même le retour enregistré de l'appel), sans aucun
+   `SlaveState` émis par le meneur factice, et pendant `~76 s` jusqu'à l'arrêt
+   du meneur factice. Le répondeur a été arrêté en même temps que le meneur
+   factice, donc aucune requête n'a été relevée après cet arrêt. Cela confirme
+   qu'à l'arrêt le choix s'est porté sur `T2ME` et que la synchronisation se
+   poursuit sans lecture.
+6. Arrêt du meneur factice : `~15 s` plus tard (`8` relevés), B était toujours
+   dans `Z2` et désignait le `DeviceId` du meneur factice ; son état restait
+   `STOPPED`, volume `36`. A restait dans `Z1` vide, `STOPPED`, volume `44`.
+   Aucune rotation de nom, aucun retour automatique de B et aucun redémarrage
+   n'ont été observés pendant cette fenêtre. Le lecteur factice a disparu de
+   la découverte après son arrêt.
+7. Libération : `release` sur A puis sur B les a ramenés dans deux zones vides
+   distinctes (`STOPPED`, volumes `44` et `36`, noms uniques inchangés).
+
+### Résultats — phase B (inversion entre deux lecteurs réels)
+
+1. Zone réelle `Z3` créée par A avec B comme esclave : `CreateZone` renvoie en
+   ~`0,49 s` `Z3`, timestamps `12` pour A et `344` pour B ; les deux lecteurs
+   sont `STOPPED`, volumes `44` et `36`.
+2. Inversion : `CreateZone` appelé sur B avec A comme esclave réussit en
+   ~`0,60 s` et renvoie une nouvelle zone `Z4`, timestamp `345` pour B et
+   `13` pour A. `info` montre ensuite, pour les deux lecteurs, la même zone
+   `Z4` : B est meneur avec la liste `{A: 13}` et A est esclave avec le
+   `DeviceId` de B comme meneur. Les deux restent `STOPPED`, volumes `36` et
+   `44`.
+3. Pendant `60 s` (`30` relevés), les deux lecteurs sont restés dans `Z4` avec
+   les mêmes rôles, états, volumes et noms uniques, sans erreur d'appel.
+4. Un seul balayage de découverte (fenêtre de `5 s`, environ `22` à `27 s`
+   après l'inversion) n'a pas trouvé B et a affiché A comme orphelin ; le
+   balayage suivant a retrouvé B avec exactement le même nom unique, et tous
+   les relevés `state`/`volume`/`info` de B effectués pendant cet intervalle
+   ont répondu avec ce nom. Il s'agit donc d'une absence transitoire de la
+   découverte, sans rotation de nom ni perte d'accessibilité observée.
+5. Libération : `release` sur les deux lecteurs les a ramenés dans deux zones
+   vides distinctes, `STOPPED`, volumes `44` et `36`, noms uniques inchangés.
+
+### Conclusion
+
+- **À l'arrêt, un meneur factice peut détacher un esclave réel de sa zone** :
+  `CreateZone` locale du meneur factice puis `SetZoneLead` à l'esclave suffit ;
+  l'esclave passe dans la nouvelle zone du meneur factice avec un timestamp
+  local incrémenté de `1` et le `DeviceId` du meneur factice comme meneur.
+  L'ancien meneur réel conserve son identifiant de zone, voit sa liste
+  d'esclaves vidée et son timestamp augmenter de `1`, sans changement de nom de
+  service.
+- **Inversion réelle** : `CreateZone` appelé sur l'ancien esclave avec l'ancien
+  meneur comme esclave crée une nouvelle zone commune aux deux lecteurs et
+  inverse leurs rôles en ~`0,6 s`, sans lecture ni changement de volume.
+- **Pas de dégradation observée à l'arrêt** : dans les deux phases, les
+  services média sont restés joignables sous les mêmes noms uniques, les
+  lecteurs sont restés `STOPPED`, les volumes (`44` et `36`) n'ont pas varié et
+  aucun redémarrage en boucle n'est apparu.
+- **Meneur factice arrêté** : B est resté rattaché à la zone et au `DeviceId`
+  du meneur factice pendant les `~15 s` observées, sans reprise automatique ni
+  rotation de nom.
+- **Synchronisation UDP** : `T2ME` a été émis dès `SetZoneLead` et a continué
+  en rafales régulières tout en restant `STOPPED`, jusqu'à l'arrêt du meneur
+  factice (répondeur arrêté en même temps) ; le choix entre `TIME` et `T2ME`
+  reste inexpliqué.
+
+### Points encore ouverts
+
+- **Durée de vie d'un esclave orphelin** : on ne sait pas combien de temps B
+  reste rattaché à un meneur factice disparu au-delà des `~15 s` observées, ni
+  s'il finit par être évincé, revenir à une zone autonome ou provoquer une
+  rotation de son nom de service.
+- **Mise à jour de l'ancien meneur** : le mécanisme par lequel A a vidé sa
+  liste d'esclaves et incrémenté son timestamp lors du départ de B n'a pas été
+  observé directement (échange entre lecteurs non snifferable en unicast).
+- **Absence transitoire dans la découverte** : un balayage de `5 s` n'a pas
+  trouvé B en phase B alors que ses appels répondaient et que son nom unique
+  était inchangé au balayage suivant ; la cause (annonce AllJoyn, fenêtre de
+  découverte, charge des appels) n'est pas établie.
+- **Phase en `PLAYING`** : non exécutée ; elle reste bloquée tant que le
+  redémarrage en boucle du service média observé le 20/12 n'est pas compris et
+  qu'aucune confirmation explicite n'a été donnée pour une lecture réelle.
+
+### Nettoyage
+
+Après chaque phase, le meneur factice, le répondeur UDP, la surveillance et
+les éventuels processus de test ont été arrêtés, les zones libérées et l'état
+vérifié : les deux lecteurs sont revenus dans des zones vides distinctes,
+`STOPPED`, volumes `44` et `36` inchangés, avec les mêmes noms uniques de
+service qu'au début de la campagne. Une découverte finale a confirmé l'absence
+d'orphelin, de zone avec membre et de processus de test résiduel. Aucune
+manipulation physique n'a été nécessaire.
+
+### Reproduire
+
+```sh
+# Découverte fraîche et surveillance des noms de service
+cargo run -q --example discover_zones -- 127.0.0.1:9955 5
+
+# Phase A : zone réelle A -> B, puis meneur factice prenant B
+player_cmd 127.0.0.1:9955 <service A> create <base de B>
+cargo run -p demo-server -- \
+  --device-id 00000000-0000-0000-0000-0000000000c8 --instance test8a \
+  --name "Demo test8 relais" --capture-ports none \
+  --time-server-ip 192.0.2.43 --time-server-port 11123
+# avec un répondeur UDP local répondant TIME et T2ME sur le port 11123 :
+# dans la console du demo-server :
+#   create <service B>
+# surveiller state/volume/info de A et B, puis arrêter le demo-server,
+# observer encore ~15 s et libérer les zones :
+player_cmd 127.0.0.1:9955 <service A> release
+player_cmd 127.0.0.1:9955 <service B> release
+
+# Phase B : inversion entre lecteurs réels
+player_cmd 127.0.0.1:9955 <service A> create <base de B>
+player_cmd 127.0.0.1:9955 <service B> create <base de A>
+# surveiller state/volume/info des deux lecteurs pendant ~60 s, puis :
+player_cmd 127.0.0.1:9955 <service A> release
+player_cmd 127.0.0.1:9955 <service B> release
 ```

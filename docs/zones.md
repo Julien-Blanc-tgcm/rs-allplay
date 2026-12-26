@@ -727,6 +727,22 @@ cinq segments FLAC de `4,911022 s`).
   cycles où `TIME` restait sans réponse ont coïncidé avec un changement de nom
   unique du service média de l'esclave et une fermeture de session ; le lien
   de cause reste à confirmer.
+- **Changement de meneur à l'arrêt (test 8, 26/12)** : un meneur factice peut
+  détacher un esclave réel de sa zone réelle par `CreateZone` locale puis
+  `SetZoneLead` ; l'esclave adopte l'identifiant de la nouvelle zone et le
+  `DeviceId` du meneur factice, avec son timestamp local incrémenté de `1`.
+  L'ancien meneur réel conserve son identifiant de zone, voit sa liste
+  d'esclaves se vider et son timestamp augmenter de `1`, sans changement du nom
+  unique du service média. Entre deux lecteurs réels arrêtés, `CreateZone`
+  appelé sur l'ancien esclave avec l'ancien meneur comme esclave inverse les
+  rôles et crée une nouvelle zone commune aux deux en ~`0,6 s`. Après arrêt du
+  meneur factice, l'esclave réel reste rattaché à sa zone et à son `DeviceId`
+  pendant au moins `15 s`, sans reprise automatique ni rotation de nom
+  observée. La phase en `PLAYING` reste bloquée tant que le redémarrage en
+  boucle du service média observé le 20/12 n'est pas expliqué ; aucun
+  changement de nom unique, aucune lecture et aucune variation de volume n'ont
+  été observés dans ces phases à l'arrêt. Détail dans [`docs/tests.md`](tests.md),
+  test 8.
 - Le volume n'est pas établi comme contrat de zone : aucun échange de volume
   n'a été observé sans lecture, et les signaux de volume émis par un meneur
   factice sont ignorés par l'esclave réel. Le test 5 a confirmé qu'une lecture
@@ -755,7 +771,7 @@ piloter un autre lecteur.
 | Horloge | `TIME` = horloge locale en ms (= `A / 1000`) ; `T2ME` = `A` local µs + champ ASCII + `B` µs commun aux deux lecteurs ; choix `TIME`/`T2ME` à chaque `SetZoneLead`, sans bascule vers l'autre en cas de non-réponse ; `startTime` en ms dans l'horloge locale du meneur, position des deux lecteurs ≈ horloge du meneur - `startTime` | règle du choix `TIME`/`T2ME` ; rôle de `B` et du champ ASCII ; cause des rotations du nom du service média quand la forme choisie reste sans réponse |
 | Playlist | format HLS, `EXT-X-TIMESTAMP`, `EXT-X-MEDIA-SEQUENCE`, `EXTINF`, `TARGETDURATION`, fenêtre glissante, `ENDLIST` provoque `STOPPED` ; avec `startTime` non nul, `BUFFERING` en fin de premier segment sur playlist statique, `startTime = 0` enchaîne les segments sans `BUFFERING` ; segments FLAC contigus (numéros de trame d'origine depuis `0`, `STREAMINFO` recalculé) aux durées variées (`1,985` à `4,911 s`), renouvellement par ajout et fenêtre glissante (`MEDIA-SEQUENCE` croissante), polling à `TARGETDURATION / 2`, aucun `BUFFERING` en `PLAYING` ; `PLAY_SYNCHRONIZING` puis `PLAYING` ~`2,5 s` plus tard déclenche un `BUFFERING` initial puis lit sans `BUFFERING` (test 7) | règle exacte d'alignement (`EXT-X-TIMESTAMP`, `EXTINF` distingués de la durée réelle des trames) ; contrainte du décodeur sur la continuité des numéros de trame FLAC ; position près de `0` au `PLAYING` après synchronisation malgré un `startTime` passé ; cause du `BUFFERING` en fin de premier segment statique et de l'exception `startTime = 0`, cas `VOD` |
 | Position | `startTime` est une échéance absolue dans l'horloge du meneur (0 = époque 0) ; position ≈ `horloge du meneur - startTime` pour `startTime` non nul (futur : position maintenue à 0 jusqu'à l'échéance ; passé : position correspondante) ; `PAUSED` en cours de lecture fige la position courante et ignore `currentPosition` ; reprise alignée sur `startTime` ; `PLAYING` répété avec le même `startTime` est idempotent, avec un nouveau `startTime` la position se fige ~`2,5 s` pendant ~`5 s` puis reprend sur le dernier `startTime` (tests 5 et 6) | cause du gel après nouveau `startTime`, du transitoire de reprise (~`0,4 s`), différence entre `PAUSED` initial et `PAUSED` en cours de lecture, enchaînement sans `BUFFERING` avec `startTime = 0` |
-| Cycle de vie | `release` puis `CreateZone([])` sur le meneur ; retour à `STOPPED` sans changement de volume ; un esclave disparu reste dans la zone au moins 30 s, et un retour avec le même suffixe d'instance rouvre la session du port `2` et reprend les `SlaveState` sans `SetZoneLead` | changement de meneur, éviction d'un esclave disparu qui ne revient pas, critère de réassociation, reconnexion après redémarrage |
+| Cycle de vie | `release` puis `CreateZone([])` sur le meneur ; retour à `STOPPED` sans changement de volume ; un esclave disparu reste dans la zone au moins 30 s, et un retour avec le même suffixe d'instance rouvre la session du port `2` et reprend les `SlaveState` sans `SetZoneLead` ; à l'arrêt, un meneur factice peut détacher un esclave réel (nouvelle zone, `DeviceId` du meneur factice) et l'ancien meneur garde sa zone avec une liste vide ; un `CreateZone` entre deux lecteurs réels inversés crée une nouvelle zone commune ; un esclave reste rattaché au meneur factice arrêté au moins 15 s (test 8) | changement de meneur pendant une lecture `PLAYING` ; comportement à long terme d'un esclave orphelin ; mécanisme de mise à jour de l'ancien meneur ; éviction d'un esclave disparu qui ne revient pas ; critère de réassociation ; reconnexion après redémarrage |
 
 ### Ce qu'il manque à l'outillage local
 
@@ -858,7 +874,17 @@ lecteur se font volume à `0` et après relevé frais des noms de service.
 8. **Changement de meneur** (en dernier) : d'abord à l'arrêt, puis en `PLAYING`
    seulement après avoir compris le redémarrage en boucle du service média
    observé le 20/12. Surveiller les noms de service et prévenir l'utilisateur
-   avant toute manipulation physique.
+   avant toute manipulation physique. **Fait à l'arrêt le 26/12** : un meneur
+   factice peut détacher un esclave réel de sa zone réelle par `CreateZone`
+   locale puis `SetZoneLead` ; l'ancien meneur réel garde son identifiant de
+   zone, perd son esclave et incrémente son timestamp ; entre deux lecteurs
+   réels arrêtés, `CreateZone` sur l'ancien esclave avec l'ancien meneur comme
+   esclave inverse les rôles dans une nouvelle zone commune en ~`0,6 s` ;
+   aucun changement de nom de service média n'a été observé, états `STOPPED` et
+   volumes inchangés. Après arrêt du meneur factice, l'esclave reste rattaché à
+   sa zone au moins `15 s`. La phase en `PLAYING` n'est pas lancée : le
+   redémarrage en boucle du 20/12 reste inexpliqué. Détail dans
+   [`docs/tests.md`](tests.md), test 8.
 
 ## Plan de vérification
 
